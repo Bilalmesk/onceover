@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -163,6 +164,9 @@ func (c *comPtr) call(slot int, args ...uintptr) int32 {
 	return int32(ret)
 }
 
+// addRef bumps the object's reference count. Slots 0..2 are IUnknown.
+func (c *comPtr) addRef() { c.call(1) }
+
 // ---------------------------------------------------------------- COM objects
 
 // A handler is a COM object we implement in Go: a vtable of callbacks plus the
@@ -171,7 +175,52 @@ func (c *comPtr) call(slot int, args ...uintptr) int32 {
 type handler struct {
 	vtbl uintptr
 	id   uintptr
+	iid  [16]byte
+	refs int64
 	fn   func(hresult int32, obj unsafe.Pointer)
+}
+
+// The IIDs are from WebView2.h, not from memory.
+var (
+	iidUnknown = guidBytes("00000000-0000-0000-c000-000000000046")
+	iidEnvDone = guidBytes("4e8a3389-c9d8-4bd2-b6b5-124fee6cc14d")
+	iidCtlDone = guidBytes("6c4819f3-c9b7-4260-8127-c9f5bde7f68c")
+)
+
+// guidBytes turns the text form into the 16 bytes Windows compares, in the
+// order it compares them: the first three fields little-endian.
+func guidBytes(s string) [16]byte {
+	var g [16]byte
+	hexVal := func(c byte) byte {
+		switch {
+		case c >= '0' && c <= '9':
+			return c - '0'
+		case c >= 'a' && c <= 'f':
+			return c - 'a' + 10
+		case c >= 'A' && c <= 'F':
+			return c - 'A' + 10
+		}
+		return 0
+	}
+	clean := make([]byte, 0, 32)
+	for i := 0; i < len(s); i++ {
+		if s[i] != '-' {
+			clean = append(clean, s[i])
+		}
+	}
+	if len(clean) != 32 {
+		return g
+	}
+	b := make([]byte, 16)
+	for i := 0; i < 16; i++ {
+		b[i] = hexVal(clean[i*2])<<4 | hexVal(clean[i*2+1])
+	}
+	// Data1, Data2 and Data3 are little-endian on the wire.
+	g[0], g[1], g[2], g[3] = b[3], b[2], b[1], b[0]
+	g[4], g[5] = b[5], b[4]
+	g[6], g[7] = b[7], b[6]
+	copy(g[8:], b[8:])
+	return g
 }
 
 var (
@@ -179,8 +228,8 @@ var (
 	nextHandle uintptr = 1
 )
 
-func newHandler(fn func(int32, unsafe.Pointer)) *handler {
-	h := &handler{vtbl: uintptr(unsafe.Pointer(&handlerVtbl[0])), id: nextHandle, fn: fn}
+func newHandler(iid [16]byte, fn func(int32, unsafe.Pointer)) *handler {
+	h := &handler{vtbl: uintptr(unsafe.Pointer(&handlerVtbl[0])), id: nextHandle, iid: iid, fn: fn}
 	nextHandle++
 	handlers[h.id] = h
 	return h
@@ -199,14 +248,40 @@ func handlerFrom(this uintptr) *handler {
 	return nil
 }
 
+const eNoInterface = 0x80004002
+
+// cbQueryInterface answers honestly. Saying yes to an interface we do not
+// implement hands WebView2 a vtable with nothing behind the slots it is about
+// to call, which is a jump into whatever follows the array.
 func cbQueryInterface(this, riid, out uintptr) uintptr {
-	if out != 0 {
-		*(*uintptr)(unsafe.Pointer(out)) = this
+	h := handlerFrom(this)
+	if h == nil || out == 0 {
+		return eNoInterface
 	}
-	return 0 // S_OK
+	var asked [16]byte
+	if riid != 0 {
+		copy(asked[:], unsafe.Slice((*byte)(unsafe.Pointer(riid)), 16))
+	}
+	if asked != iidUnknown && asked != h.iid {
+		return eNoInterface
+	}
+	*(*uintptr)(unsafe.Pointer(out)) = this
+	return 0
 }
-func cbAddRef(this uintptr) uintptr  { return 1 }
-func cbRelease(this uintptr) uintptr { return 1 }
+
+func cbAddRef(this uintptr) uintptr {
+	if h := handlerFrom(this); h != nil {
+		return uintptr(atomic.AddInt64(&h.refs, 1))
+	}
+	return 1
+}
+
+func cbRelease(this uintptr) uintptr {
+	if h := handlerFrom(this); h != nil {
+		return uintptr(atomic.AddInt64(&h.refs, -1))
+	}
+	return 0
+}
 func cbInvoke(this, hresult, obj uintptr) uintptr {
 	if h := handlerFrom(this); h != nil && h.fn != nil {
 		h.fn(int32(hresult), unsafe.Pointer(obj))
@@ -288,6 +363,7 @@ func Run(o Options) error {
 		return fmt.Errorf("CreateWindowEx: %v", err)
 	}
 
+	fmt.Printf("window: handle 0x%x created\n", hwnd)
 	procShowWindow.Call(hwnd, 1 /* SW_SHOWNORMAL */)
 	procUpdateWindow.Call(hwnd)
 
@@ -383,7 +459,7 @@ func startWebView(o Options) {
 		userData = utf16(o.UserData)
 	}
 
-	envHandler := newHandler(func(hr int32, env unsafe.Pointer) {
+	envHandler := newHandler(iidEnvDone, func(hr int32, env unsafe.Pointer) {
 		ctid, _, _ := procGetCurrentThread.Call()
 		fmt.Printf("window: environment callback hr=0x%x on thread %d (ui %d)\n", uint32(hr), uint32(ctid), uiThreadID)
 		if hr < 0 || env == nil {
@@ -393,7 +469,10 @@ func startWebView(o Options) {
 		// The controller is created from the window's own message loop, not
 		// from here: this callback may be running on a thread that does not
 		// pump, and a completion posted to such a thread never arrives.
+		// The object belongs to the callback; keeping it means taking a
+		// reference, or it is released the moment the callback returns.
 		pendingEnv = &comPtr{p: env}
+		pendingEnv.addRef()
 		setStage("environment created")
 		if ok, _, err := procPostMessage.Call(hwnd, wmAppMakeController, 0, 0); ok == 0 {
 			signalReady(fmt.Errorf("could not ask the window to create the controller (hwnd %d): %v", hwnd, err))
@@ -417,7 +496,7 @@ func makeController() {
 		signalReady(errors.New("controller asked for with no environment"))
 		return
 	}
-	ctlHandler := newHandler(func(hr int32, ctl unsafe.Pointer) {
+	ctlHandler := newHandler(iidCtlDone, func(hr int32, ctl unsafe.Pointer) {
 		ctid, _, _ := procGetCurrentThread.Call()
 		fmt.Printf("window: controller callback hr=0x%x on thread %d (ui %d)\n", uint32(hr), uint32(ctid), uiThreadID)
 		if hr < 0 || ctl == nil {
@@ -425,6 +504,7 @@ func makeController() {
 			return
 		}
 		controller = &comPtr{p: ctl}
+		controller.addRef()
 		controller.call(ctrlPutIsVisible, 1)
 		resize()
 
@@ -459,6 +539,7 @@ func makeController() {
 		signalReady(errors.New("no window handle to parent the controller to"))
 		return
 	}
+	fmt.Printf("window: handle 0x%x at the controller call\n", hwnd)
 	r := pendingEnv.call(envCreateController, hwnd, uintptr(ctlHandler.ptr()))
 	fmt.Printf("window: CreateCoreWebView2Controller returned 0x%x (hwnd %d, thread %d)\n", uint32(r), hwnd, uiThreadID)
 	if r < 0 {
