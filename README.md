@@ -105,3 +105,16 @@ not have. The product answer is that typed text should not depend on the
 keyboard at all: the guide reads the field's value back off the screen, which
 is what the reader sees anyway, and that path is proven on Linux with the
 keystroke text removed from the events entirely.
+
+## A build says where it is
+
+A build that neither finishes nor fails is worse than one that fails: the person
+watching cannot tell whether to wait. The engine reports the stage and, for the
+clip, the frame count - `rendering the clip 240 of 382` - on `/api/status`, and
+the window can show it. A build that runs past ten minutes is stopped and
+reported as `build did not finish within 10 minutes, last stage: ...` rather
+than left hanging.
+
+The CI step polls the same status and prints every line, and on failure it
+prints the engine's own log before failing, so the next run says where the build
+stopped instead of reporting a missing file.

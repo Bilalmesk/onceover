@@ -139,16 +139,31 @@ jobs:
           if (-not $stopped.take) { throw "no take came back" }
 
           Invoke-RestMethod -Method Post "$base/api/build?take=$($stopped.take)&token=$tok" | Out-Null
-          for ($i = 0; $i -lt 180; $i++) {
-            Start-Sleep -Seconds 1
+          $st = $null
+          $deadline = (Get-Date).AddSeconds(300)
+          while ((Get-Date) -lt $deadline) {
+            Start-Sleep -Seconds 2
             $st = Invoke-RestMethod "$base/api/status?token=$tok"
+            $line = "build: $($st.stage)"
+            if ($st.total) { $line = "$line $($st.done)/$($st.total)" }
+            Write-Host $line
             if (-not $st.building) { break }
           }
-          if ($st.error) { throw "build failed: $($st.error)" }
+          if ($st.building) {
+            Write-Host "--- engine log ---"; Get-Content $log
+            throw "build did not finish in 300 s, last stage: $($st.stage)"
+          }
+          if ($st.error) {
+            Write-Host "--- engine log ---"; Get-Content $log
+            throw "build failed: $($st.error)"
+          }
 
           $out = Join-Path (Join-Path "takes" $stopped.take) "out"
           foreach ($f in @("clip.mp4", "guide.html", "demo.html", "steps.json")) {
-            if (-not (Test-Path (Join-Path $out $f))) { throw "missing $f" }
+            if (-not (Test-Path (Join-Path $out $f))) {
+              Write-Host "--- engine log ---"; Get-Content $log
+              throw "missing $f"
+            }
           }
           $clip = Get-Item (Join-Path $out "clip.mp4")
           if ($clip.Length -lt 20000) { throw "clip.mp4 is only $($clip.Length) bytes" }

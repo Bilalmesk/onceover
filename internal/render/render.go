@@ -37,6 +37,9 @@ type Options struct {
 	Preset     string
 	BlurRadius int
 	Fast       bool // cheap resampling, for tests
+	// OnFrame, when set, is called as frames are written, so a caller can say
+	// how far along a render is instead of showing a spinner.
+	OnFrame func(done, total int)
 }
 
 // Defaults fills in a good look.
@@ -237,6 +240,9 @@ func Clip(p *project.Project, cam *camera.Cam, tl *timeline.Map, spans []redact.
 			return st, err
 		}
 		st.Frames++
+		if opt.OnFrame != nil && (st.Frames%10 == 0 || st.Frames == totalFrames) {
+			opt.OnFrame(st.Frames, totalFrames)
+		}
 	}
 
 	if err := w.Flush(); err != nil {

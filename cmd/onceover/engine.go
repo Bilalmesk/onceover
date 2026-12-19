@@ -25,6 +25,8 @@ type engine struct {
 	recStart time.Time
 	building bool
 	stage    string
+	done     int
+	total    int
 	lastErr  string
 }
 
@@ -48,6 +50,10 @@ func (e *engine) routes(mux *http.ServeMux) {
 			out["frames"] = e.sess.Frames()
 			out["seconds"] = time.Since(e.recStart).Seconds()
 			out["take"] = e.recName
+		}
+		if e.total > 0 {
+			out["done"] = e.done
+			out["total"] = e.total
 		}
 		if e.lastErr != "" {
 			out["error"] = e.lastErr
@@ -131,22 +137,49 @@ func (e *engine) routes(mux *http.ServeMux) {
 			http.Error(w, "already building", http.StatusConflict)
 			return
 		}
-		e.building, e.stage, e.lastErr = true, "building", ""
+		e.building, e.stage, e.lastErr, e.done, e.total = true, "starting", "", 0, 0
 		e.mu.Unlock()
 
 		go func() {
-			n, err := buildTake(filepath.Join(e.root, name), buildOptions{
-				Title: "How to " + name, Quiet: true,
-			})
-			e.mu.Lock()
-			e.building = false
-			e.stage = "idle"
-			if err != nil {
-				e.lastErr = err.Error()
-			} else {
-				e.stage = fmt.Sprintf("%d steps", n)
+			finished := make(chan error, 1)
+			go func() {
+				_, err := buildTake(filepath.Join(e.root, name), buildOptions{
+					Title: "How to " + name, Quiet: true,
+					Progress: func(stage string, done, total int) {
+						e.mu.Lock()
+						e.stage, e.done, e.total = stage, done, total
+						e.mu.Unlock()
+						if total > 0 {
+							fmt.Printf("build %s: %d of %d\n", stage, done, total)
+						} else {
+							fmt.Println("build " + stage)
+						}
+					},
+				})
+				finished <- err
+			}()
+
+			select {
+			case err := <-finished:
+				e.mu.Lock()
+				e.building = false
+				if err != nil {
+					e.lastErr = err.Error()
+					e.stage = "failed"
+				} else {
+					e.stage = "done"
+				}
+				e.mu.Unlock()
+			case <-time.After(10 * time.Minute):
+				// A build that never finishes is worse than one that fails: the
+				// person watching cannot tell whether to wait.
+				e.mu.Lock()
+				e.building = false
+				e.lastErr = fmt.Sprintf("build did not finish within 10 minutes, last stage: %s", e.stage)
+				e.stage = "timed out"
+				e.mu.Unlock()
+				fmt.Println("build timed out at stage: " + e.stage)
 			}
-			e.mu.Unlock()
 		}()
 		writeJSON(w, map[string]any{"building": true, "take": name})
 	})

@@ -21,6 +21,22 @@ type buildOptions struct {
 	Fast  bool
 	Only  string // "", "clip", "guide", "demo"
 	Quiet bool
+	// Progress reports the stage and, for the clip, how many frames are done.
+	// A build that cannot say where it is looks exactly like one that died.
+	Progress func(stage string, done, total int)
+}
+
+func (o *buildOptions) report(stage string, done, total int) {
+	if o.Progress != nil {
+		o.Progress(stage, done, total)
+	}
+	if !o.Quiet {
+		if total > 0 {
+			fmt.Printf("%s: %d of %d\n", stage, done, total)
+		} else {
+			fmt.Println(stage)
+		}
+	}
 }
 
 // buildTake runs the whole pipeline for one take directory: the clip, the
@@ -36,6 +52,7 @@ func buildTake(dir string, o buildOptions) (int, error) {
 			p.Take.FPS, p.DurationMs()/1000, len(p.Events))
 	}
 
+	o.report("reading the capture", 0, 0)
 	tl := timeline.Build(p.Activity(), p.DurationMs(), timeline.Options{})
 	cam := camera.Build(p.Events, p.Take.Width, p.Take.Height, p.DurationMs(), camera.Options{})
 	if !o.Quiet {
@@ -43,7 +60,9 @@ func buildTake(dir string, o buildOptions) (int, error) {
 	}
 
 	if o.Only == "" || o.Only == "clip" {
-		ro := render.Options{Out: p.Out("clip.mp4"), Fast: o.Fast}
+		o.report("rendering the clip", 0, 0)
+		ro := render.Options{Out: p.Out("clip.mp4"), Fast: o.Fast,
+			OnFrame: func(done, total int) { o.report("rendering the clip", done, total) }}
 		if p.Take.Width >= 1900 {
 			ro.W, ro.H = 1920, 1080
 		}
@@ -58,6 +77,7 @@ func buildTake(dir string, o buildOptions) (int, error) {
 
 	var steps []guide.Step
 	if o.Only == "" || o.Only == "guide" || o.Only == "demo" {
+		o.report("writing the guide", 0, 0)
 		steps, err = guide.Derive(p, cam, tl, guide.Options{
 			OCR: !o.NoOCR, RTL: o.RTL, Title: o.Title, AppName: o.App,
 		})
@@ -74,6 +94,7 @@ func buildTake(dir string, o buildOptions) (int, error) {
 		}
 	}
 	if o.Only == "" || o.Only == "demo" {
+		o.report("writing the walkthrough", 0, 0)
 		if err := demo.HTML(p, steps, guide.Options{Title: o.Title}, p.Out("demo.html")); err != nil {
 			return 0, fmt.Errorf("demo html: %w", err)
 		}
