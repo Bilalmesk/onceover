@@ -1,0 +1,407 @@
+//go:build windows
+
+// Package events records what the person did, from the operating system's own
+// low-level hooks: every click with its position, every key, the scrolls, and
+// which window had focus. This is the stream the camera and the guide are
+// built from, so it has to be right even when the app being recorded swallows
+// the input.
+package events
+
+import (
+	"fmt"
+	"runtime"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+	"unsafe"
+
+	"github.com/Bilalmesk/onceover/internal/model"
+)
+
+var (
+	user32 = syscall.NewLazyDLL("user32.dll")
+	kernel = syscall.NewLazyDLL("kernel32.dll")
+
+	procSetWindowsHookEx  = user32.NewProc("SetWindowsHookExW")
+	procUnhookWindowsHook = user32.NewProc("UnhookWindowsHookEx")
+	procCallNextHook      = user32.NewProc("CallNextHookEx")
+	procGetMessage        = user32.NewProc("GetMessageW")
+	procPostThreadMessage = user32.NewProc("PostThreadMessageW")
+	procGetCurrentThread  = kernel.NewProc("GetCurrentThreadId")
+	procGetForeground     = user32.NewProc("GetForegroundWindow")
+	procGetWindowText     = user32.NewProc("GetWindowTextW")
+	procToUnicode         = user32.NewProc("ToUnicode")
+	procGetKeyState       = user32.NewProc("GetKeyState")
+	procGetCursorPos      = user32.NewProc("GetCursorPos")
+	procSetCursorPos      = user32.NewProc("SetCursorPos")
+	procMouseEvent        = user32.NewProc("mouse_event")
+	procKeybdEvent        = user32.NewProc("keybd_event")
+)
+
+const (
+	whKeyboardLL = 13
+	whMouseLL    = 14
+
+	wmMousemove  = 0x0200
+	wmLButtonDn  = 0x0201
+	wmLButtonUp  = 0x0202
+	wmRButtonDn  = 0x0204
+	wmRButtonUp  = 0x0205
+	wmMouseWheel = 0x020A
+	wmKeyDown    = 0x0100
+	wmKeyUp      = 0x0101
+	wmSysKeyDown = 0x0104
+	wmSysKeyUp   = 0x0105
+
+	mouseEventLeftDown  = 0x0002
+	mouseEventLeftUp    = 0x0004
+	keyEventKeyUp       = 0x0002
+	vkShift             = 0x10
+	typingIdleFlushMs   = 1200
+	moveThrottleMs      = 16
+	foregroundPollMs    = 400
+)
+
+type point struct{ X, Y int32 }
+
+type msllHook struct {
+	Pt         point
+	MouseData  uint32
+	Flags      uint32
+	Time       uint32
+	ExtraInfo  uintptr
+}
+
+type kbllHook struct {
+	VkCode    uint32
+	ScanCode  uint32
+	Flags     uint32
+	Time      uint32
+	ExtraInfo uintptr
+}
+
+// Recorder collects events. Coordinates are converted into the capture's own
+// space by subtracting the region origin, so a window-only capture still lines
+// up with its frames.
+type Recorder struct {
+	mu       sync.Mutex
+	ev       []model.Event
+	originX  int
+	originY  int
+	typing   []rune
+	typeAt   int64
+	typeX    int
+	typeY    int
+	lastMove int64
+	lastWin  string
+	lastClick int64
+
+	mouseHook uintptr
+	keyHook   uintptr
+	threadID  uint32
+	started   bool
+	stopOnce  sync.Once
+	done      chan struct{}
+}
+
+var (
+	activeMu sync.Mutex
+	active   *Recorder
+)
+
+// Start installs the hooks. The caller gets a recorder that is already
+// collecting; Stop must be called to unhook and read the events.
+func Start(originX, originY int) (*Recorder, error) {
+	r := &Recorder{originX: originX, originY: originY, done: make(chan struct{})}
+	ready := make(chan error, 1)
+
+	activeMu.Lock()
+	active = r
+	activeMu.Unlock()
+
+	go func() {
+		// A low-level hook needs a thread with a message loop, and the loop
+		// has to stay on that thread.
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+
+		tid, _, _ := procGetCurrentThread.Call()
+		r.threadID = uint32(tid)
+
+		mouseCb := syscall.NewCallback(mouseProc)
+		keyCb := syscall.NewCallback(keyProc)
+		mh, _, err := procSetWindowsHookEx.Call(whMouseLL, mouseCb, 0, 0)
+		if mh == 0 {
+			ready <- fmt.Errorf("SetWindowsHookEx mouse: %v", err)
+			return
+		}
+		kh, _, err := procSetWindowsHookEx.Call(whKeyboardLL, keyCb, 0, 0)
+		if kh == 0 {
+			procUnhookWindowsHook.Call(mh)
+			ready <- fmt.Errorf("SetWindowsHookEx keyboard: %v", err)
+			return
+		}
+		r.mouseHook, r.keyHook = mh, kh
+		r.started = true
+		ready <- nil
+
+		var msg [48]byte // MSG is larger than we need; the loop only reads it
+		for {
+			ret, _, _ := procGetMessage.Call(uintptr(unsafe.Pointer(&msg[0])), 0, 0, 0)
+			if int32(ret) <= 0 {
+				break
+			}
+		}
+		procUnhookWindowsHook.Call(mh)
+		procUnhookWindowsHook.Call(kh)
+		close(r.done)
+	}()
+
+	if err := <-ready; err != nil {
+		return nil, err
+	}
+
+	go r.pollForeground()
+	go r.flushTypingLoop()
+	return r, nil
+}
+
+func (r *Recorder) add(e model.Event) {
+	r.mu.Lock()
+	r.ev = append(r.ev, e)
+	r.mu.Unlock()
+}
+
+func (r *Recorder) flushTyping() {
+	if len(r.typing) == 0 {
+		return
+	}
+	text := string(r.typing)
+	r.typing = r.typing[:0]
+	r.add(model.Event{T: r.typeAt, Type: "type", X: r.typeX, Y: r.typeY, Text: text})
+}
+
+func (r *Recorder) flushTypingLoop() {
+	t := time.NewTicker(200 * time.Millisecond)
+	defer t.Stop()
+	for {
+		select {
+		case <-r.done:
+			return
+		case <-t.C:
+			r.mu.Lock()
+			idle := model.Now()-r.typeAt > typingIdleFlushMs
+			if idle {
+				r.flushTypingLocked()
+			}
+			r.mu.Unlock()
+		}
+	}
+}
+
+func (r *Recorder) flushTypingLocked() {
+	if len(r.typing) == 0 {
+		return
+	}
+	text := string(r.typing)
+	r.typing = r.typing[:0]
+	r.ev = append(r.ev, model.Event{T: r.typeAt, Type: "type", X: r.typeX, Y: r.typeY, Text: text})
+}
+
+func (r *Recorder) pollForeground() {
+	t := time.NewTicker(foregroundPollMs * time.Millisecond)
+	defer t.Stop()
+	for {
+		select {
+		case <-r.done:
+			return
+		case <-t.C:
+			h, _, _ := procGetForeground.Call()
+			if h == 0 {
+				continue
+			}
+			var buf [512]uint16
+			n, _, _ := procGetWindowText.Call(h, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+			if n == 0 {
+				continue
+			}
+			title := syscall.UTF16ToString(buf[:n])
+			if title == "" || title == r.lastWin {
+				continue
+			}
+			r.lastWin = title
+			r.add(model.Event{T: model.Now(), Type: "focus", Title: title})
+		}
+	}
+}
+
+// Snapshot copies the events collected so far.
+func (r *Recorder) Snapshot() []model.Event {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]model.Event, len(r.ev))
+	copy(out, r.ev)
+	return out
+}
+
+// Stop unhooks and returns everything recorded.
+func (r *Recorder) Stop() []model.Event {
+	r.stopOnce.Do(func() {
+		r.mu.Lock()
+		r.flushTypingLocked()
+		r.mu.Unlock()
+		if r.threadID != 0 {
+			procPostThreadMessage.Call(uintptr(r.threadID), 0x0012 /* WM_QUIT */, 0, 0)
+		}
+		select {
+		case <-r.done:
+		case <-time.After(2 * time.Second):
+		}
+	})
+	return r.Snapshot()
+}
+
+func mouseProc(nCode int32, wParam uintptr, lParam uintptr) uintptr {
+	if nCode >= 0 && lParam != 0 {
+		activeMu.Lock()
+		r := active
+		activeMu.Unlock()
+		if r != nil {
+			var ms *msllHook
+			ms = (*msllHook)(unsafe.Pointer(lParam))
+			x := int(ms.Pt.X) - r.originX
+			y := int(ms.Pt.Y) - r.originY
+			now := model.Now()
+			switch wParam {
+			case wmMousemove:
+				if now-r.lastMove >= moveThrottleMs {
+					r.lastMove = now
+					r.add(model.Event{T: now, Type: "move", X: x, Y: y})
+				}
+			case wmLButtonDn, wmRButtonDn:
+				button := 1
+				if wParam == wmRButtonDn {
+					button = 2
+				}
+				r.lastClick = now
+				r.add(model.Event{T: now, Type: "click", X: x, Y: y, Button: button})
+			case wmMouseWheel:
+				delta := int(int16(ms.MouseData >> 16))
+				r.add(model.Event{T: now, Type: "scroll", X: x, Y: y, DY: delta / 120})
+			}
+		}
+	}
+	ret, _, _ := procCallNextHook.Call(0, uintptr(nCode), wParam, lParam)
+	return ret
+}
+
+func keyProc(nCode int32, wParam uintptr, lParam uintptr) uintptr {
+	if nCode >= 0 && lParam != 0 && (wParam == wmKeyDown || wParam == wmSysKeyDown) {
+		activeMu.Lock()
+		r := active
+		activeMu.Unlock()
+		if r != nil {
+			kb := (*kbllHook)(unsafe.Pointer(lParam))
+			now := model.Now()
+			if ch, ok := charFor(kb.VkCode, kb.ScanCode); ok && ch >= 32 {
+				r.mu.Lock()
+				if len(r.typing) == 0 {
+					r.typeAt = now
+					cx, cy := cursor()
+					r.typeX, r.typeY = cx-r.originX, cy-r.originY
+				}
+				r.typing = append(r.typing, ch)
+				r.typeAt = now
+				r.mu.Unlock()
+			} else {
+				name := keyName(kb.VkCode)
+				if name != "" {
+					r.mu.Lock()
+					r.flushTypingLocked()
+					r.mu.Unlock()
+					cx, cy := cursor()
+					r.add(model.Event{T: now, Type: "key", Key: name, X: cx - r.originX, Y: cy - r.originY})
+				}
+			}
+		}
+	}
+	ret, _, _ := procCallNextHook.Call(0, uintptr(nCode), wParam, lParam)
+	return ret
+}
+
+func cursor() (int, int) {
+	var p point
+	procGetCursorPos.Call(uintptr(unsafe.Pointer(&p)))
+	return int(p.X), int(p.Y)
+}
+
+// charFor turns a key press into the character it produces, using the keyboard
+// layout the person is actually on.
+func charFor(vk, scan uint32) (rune, bool) {
+	var state [256]byte
+	if shift, _, _ := procGetKeyState.Call(vkShift); int16(shift) < 0 {
+		state[vkShift] = 0x80
+	}
+	var buf [8]uint16
+	n, _, _ := procToUnicode.Call(uintptr(vk), uintptr(scan),
+		uintptr(unsafe.Pointer(&state[0])), uintptr(unsafe.Pointer(&buf[0])), 0)
+	if int32(n) == 1 {
+		return rune(buf[0]), true
+	}
+	return 0, false
+}
+
+func keyName(vk uint32) string {
+	switch vk {
+	case 0x0D:
+		return "Enter"
+	case 0x09:
+		return "Tab"
+	case 0x1B:
+		return "Escape"
+	case 0x08:
+		return "Backspace"
+	case 0x25:
+		return "Left"
+	case 0x26:
+		return "Up"
+	case 0x27:
+		return "Right"
+	case 0x28:
+		return "Down"
+	case 0x2E:
+		return "Delete"
+	}
+	return ""
+}
+
+// SyntheticClick moves the pointer and clicks, for the self-test. It goes
+// through the same input path a person does, so the hooks see it exactly as
+// they would see a real click.
+func SyntheticClick(x, y int) {
+	procSetCursorPos.Call(uintptr(x), uintptr(y))
+	time.Sleep(20 * time.Millisecond)
+	procMouseEvent.Call(mouseEventLeftDown, 0, 0, 0, 0)
+	time.Sleep(30 * time.Millisecond)
+	procMouseEvent.Call(mouseEventLeftUp, 0, 0, 0, 0)
+}
+
+// SyntheticType sends a printable character through the real input path.
+func SyntheticType(vk uint32) {
+	procKeybdEvent.Call(uintptr(vk), 0, 0, 0)
+	time.Sleep(25 * time.Millisecond)
+	procKeybdEvent.Call(uintptr(vk), 0, keyEventKeyUp, 0)
+}
+
+// Describe renders the stream for a log line.
+func Describe(ev []model.Event) string {
+	var b strings.Builder
+	for _, e := range ev {
+		if e.Type == "move" {
+			continue
+		}
+		fmt.Fprintf(&b, "%s(%d,%d) ", e.Type, e.X, e.Y)
+	}
+	return strings.TrimSpace(b.String())
+}
