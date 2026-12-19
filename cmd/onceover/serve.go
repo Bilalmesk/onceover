@@ -16,10 +16,9 @@ import (
 	"github.com/Bilalmesk/onceover/internal/project"
 )
 
-// cmdServe is how the window talks to the engine. It listens on the loopback
-// interface only, on a random port, and every request has to carry a token
-// generated for this run, so nothing else on the machine can read the takes
-// through it.
+// cmdServe is how the window talks to the engine: a loopback server on a random
+// port with a token generated for this run, so nothing else on the machine can
+// read the takes through it.
 func cmdServe(args []string) {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	dir := fs.String("dir", "takes", "directory holding takes")
@@ -27,21 +26,43 @@ func cmdServe(args []string) {
 	addr := fs.String("addr", "127.0.0.1:0", "listen address")
 	_ = fs.Parse(args)
 
-	root, err := filepath.Abs(*dir)
+	url, srv, err := startEngine(*dir, *ui, *addr)
 	if err != nil {
 		fatal(err.Error())
 	}
-	uiDir, err := filepath.Abs(*ui)
+	fmt.Printf("window: %s\n", url)
+	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		fatal(err.Error())
+	}
+}
+
+// startEngine brings the loopback server up and returns its URL. The server is
+// already serving; the caller owns it and must close it.
+func startEngine(dir, uiDir, addr string) (string, *http.Server, error) {
+	root, err := filepath.Abs(dir)
 	if err != nil {
-		fatal(err.Error())
+		return "", nil, err
 	}
-
-	token := make([]byte, 16)
-	if _, err := rand.Read(token); err != nil {
-		fatal(err.Error())
+	ui, err := filepath.Abs(uiDir)
+	if err != nil {
+		return "", nil, err
 	}
-	tok := hex.EncodeToString(token)
+	raw := make([]byte, 16)
+	if _, err := rand.Read(raw); err != nil {
+		return "", nil, err
+	}
+	tok := hex.EncodeToString(raw)
 
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return "", nil, err
+	}
+	srv := &http.Server{Handler: engineMux(root, ui, tok)}
+	go func() { _ = srv.Serve(ln) }()
+	return fmt.Sprintf("http://%s/?token=%s", ln.Addr().String(), tok), srv, nil
+}
+
+func engineMux(root, uiDir, tok string) *http.ServeMux {
 	authed := func(w http.ResponseWriter, r *http.Request) bool {
 		if r.URL.Query().Get("token") == tok {
 			return true
@@ -91,36 +112,27 @@ func cmdServe(args []string) {
 		if !authed(w, r) {
 			return
 		}
-		// /out/<take>/<rest>: the take name is a base name, so a request can
-		// never climb out of the takes directory.
+		// /out/<take>/<rest>. The take name is a base name and the rest is
+		// cleaned, so a request cannot climb out of the takes directory.
 		rest := strings.TrimPrefix(r.URL.Path, "/out/")
 		parts := strings.SplitN(rest, "/", 2)
 		if len(parts) != 2 {
 			http.NotFound(w, r)
 			return
 		}
-		path := filepath.Join(root, filepath.Base(parts[0]), "out", filepath.Clean("/"+parts[1]))
-		if !strings.HasPrefix(path, filepath.Join(root, filepath.Base(parts[0]), "out")) {
+		base := filepath.Join(root, filepath.Base(parts[0]), "out")
+		path := filepath.Join(base, filepath.Clean("/"+parts[1]))
+		if !strings.HasPrefix(path, base) {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
 		http.ServeFile(w, r, path)
 	})
-
-	ln, err := net.Listen("tcp", *addr)
-	if err != nil {
-		fatal(err.Error())
-	}
-	url := fmt.Sprintf("http://%s/?token=%s", ln.Addr().String(), tok)
-	fmt.Printf("window: %s\n", url)
-	if err := http.Serve(ln, mux); err != nil {
-		fatal(err.Error())
-	}
+	return mux
 }
 
 type takeRow struct {
 	Name    string  `json:"name"`
-	Title   string  `json:"title,omitempty"`
 	Width   int     `json:"width"`
 	Height  int     `json:"height"`
 	Seconds float64 `json:"seconds"`

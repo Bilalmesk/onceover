@@ -27,7 +27,8 @@ Everything runs on the machine. No account, no upload, no model, no key.
 | Typed text read back off the field | **proven on Linux** | with the keystroke text stripped from the events, the guide still says `Type "Acme Studios"` |
 | Capture on Windows (GDI/gdigrab) | **not written yet** | this is the next slice; `windows` CI job is in place to prove it |
 | Mouse/keyboard hooks on Windows | **not written yet** | as above |
-| Desktop app window, installer, Arabic UI | **not written yet** | later slices |
+| The app window (Win32 frame + WebView2) | **built, unproven** | `internal/window`; the windows job runs `ui --smoke 3` and fails if WebView2 does not initialise |
+| The installer | **not written yet** | later slice |
 
 The Windows job in `.github/workflows/ci.yml` runs `go build`, `go vet`, `go test`
 and a two-second real capture on `windows-latest`. Until it has run, nothing

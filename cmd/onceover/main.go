@@ -29,6 +29,8 @@ func main() {
 		cmdRecord(os.Args[2:])
 	case "build":
 		cmdBuild(os.Args[2:])
+	case "ui":
+		cmdUI(os.Args[2:])
 	case "serve":
 		cmdServe(os.Args[2:])
 	case "selftest":
