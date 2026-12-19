@@ -54,23 +54,23 @@ const (
 	wmSysKeyDown = 0x0104
 	wmSysKeyUp   = 0x0105
 
-	mouseEventLeftDown  = 0x0002
-	mouseEventLeftUp    = 0x0004
-	keyEventKeyUp       = 0x0002
-	vkShift             = 0x10
-	typingIdleFlushMs   = 1200
-	moveThrottleMs      = 16
-	foregroundPollMs    = 400
+	mouseEventLeftDown = 0x0002
+	mouseEventLeftUp   = 0x0004
+	keyEventKeyUp      = 0x0002
+	vkShift            = 0x10
+	typingIdleFlushMs  = 1200
+	moveThrottleMs     = 16
+	foregroundPollMs   = 400
 )
 
 type point struct{ X, Y int32 }
 
 type msllHook struct {
-	Pt         point
-	MouseData  uint32
-	Flags      uint32
-	Time       uint32
-	ExtraInfo  uintptr
+	Pt        point
+	MouseData uint32
+	Flags     uint32
+	Time      uint32
+	ExtraInfo uintptr
 }
 
 type kbllHook struct {
@@ -85,16 +85,16 @@ type kbllHook struct {
 // space by subtracting the region origin, so a window-only capture still lines
 // up with its frames.
 type Recorder struct {
-	mu       sync.Mutex
-	ev       []model.Event
-	originX  int
-	originY  int
-	typing   []rune
-	typeAt   int64
-	typeX    int
-	typeY    int
-	lastMove int64
-	lastWin  string
+	mu        sync.Mutex
+	ev        []model.Event
+	originX   int
+	originY   int
+	typing    []rune
+	typeAt    int64
+	typeX     int
+	typeY     int
+	lastMove  int64
+	lastWin   string
 	lastClick int64
 
 	mouseHook uintptr

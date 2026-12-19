@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/Bilalmesk/onceover/internal/camera"
-	"github.com/Bilalmesk/onceover/internal/capture"
 	"github.com/Bilalmesk/onceover/internal/demo"
 	"github.com/Bilalmesk/onceover/internal/guide"
 	"github.com/Bilalmesk/onceover/internal/project"
@@ -30,6 +29,8 @@ func main() {
 		cmdRecord(os.Args[2:])
 	case "build":
 		cmdBuild(os.Args[2:])
+	case "selftest":
+		cmdSelftest(os.Args[2:])
 	case "version":
 		fmt.Println("onceover", version)
 	default:
@@ -60,7 +61,7 @@ func cmdRecord(args []string) {
 	if err := os.MkdirAll(*dir, 0o755); err != nil {
 		fatal(err.Error())
 	}
-	take, err := capture.RecordFB(capture.FBOptions{Dir: *dir, FBDir: *fbdir, FPS: *fps, Seconds: *seconds, Name: *name})
+	take, err := recordTake(*dir, *fbdir, *fps, *seconds, *name)
 	if err != nil {
 		fatal(err.Error())
 	}

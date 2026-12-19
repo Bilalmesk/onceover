@@ -149,11 +149,3 @@ func RecordFB(o FBOptions) (*model.Take, error) {
 	}
 	return take, nil
 }
-
-func writeTake(dir string, t *model.Take) error {
-	b, err := jsonMarshal(t)
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(dir, "take.json"), b, 0o644)
-}

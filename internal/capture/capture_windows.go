@@ -80,6 +80,8 @@ type GDOptions struct {
 }
 
 type screenGrabber struct {
+	originX   int
+	originY   int
 	hdcScreen syscall.Handle
 	hdcMem    syscall.Handle
 	hBitmap   syscall.Handle
@@ -263,6 +265,9 @@ func encodeRaw(rawPath, out string, w, h, fps int) error {
 	}
 	return nil
 }
+
+// FFmpeg reports the ffmpeg the build will use.
+func FFmpeg() (string, error) { return ffmpegPath() }
 
 // ffmpegPath finds ffmpeg: beside the executable first, so a shipped copy is
 // always preferred over whatever happens to be installed.

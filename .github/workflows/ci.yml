@@ -18,9 +18,10 @@ jobs:
       - run: go vet ./...
       - run: go test ./...
 
-  # The Windows capture layer is the one thing Linux cannot prove: screen
-  # capture, the low-level mouse and keyboard hooks, and the foreground window
-  # tracking only exist there. This job is the evidence for it.
+  # The Windows layer is the part Linux cannot prove: screen capture through
+  # GDI, and the low-level mouse and keyboard hooks. This job does not accept
+  # "it compiles" as evidence - it captures the runner's real desktop and then
+  # clicks and types through the real input path.
   windows:
     runs-on: windows-latest
     steps:
@@ -28,14 +29,35 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.26"
-      - run: go build ./...
-      - run: go vet ./...
-      - run: go test ./...
-      - name: capture smoke test
+
+      - name: ffmpeg
+        run: choco install ffmpeg -y --no-progress
+
+      - name: build
+        run: go build ./...
+
+      # unsafeptr is off for one reason: a low-level hook callback receives a
+      # pointer the operating system owns, passed as uintptr by the ABI. There
+      # is no Go pointer to derive it from, so the conversion is correct even
+      # though the analyzer cannot tell.
+      - name: vet
+        run: go vet -unsafeptr=false ./...
+
+      - name: test
+        run: go test ./...
+
+      - name: real capture and real input
         shell: pwsh
         run: |
-          # Records two seconds of the runner's desktop with the real Windows
-          # backend and checks a source.mp4 came out with frames in it.
-          ./bin/onceover.exe record --dir take --seconds 2
-          if (-not (Test-Path take/source.mp4)) { throw "no source.mp4" }
-          if ((Get-Item take/source.mp4).Length -lt 10000) { throw "source.mp4 is empty" }
+          go build -o onceover.exe ./cmd/onceover
+          if (-not (Test-Path onceover.exe)) { throw "no binary" }
+          .\onceover.exe selftest --dir selftest --seconds 2
+          if ($LASTEXITCODE -ne 0) { throw "selftest exited $LASTEXITCODE" }
+
+      - name: keep the evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-selftest
+          path: selftest/
+          if-no-files-found: warn
