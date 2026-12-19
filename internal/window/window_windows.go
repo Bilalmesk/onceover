@@ -167,6 +167,9 @@ func (c *comPtr) call(slot int, args ...uintptr) int32 {
 // addRef bumps the object's reference count. Slots 0..2 are IUnknown.
 func (c *comPtr) addRef() { c.call(1) }
 
+// release drops a reference.
+func (c *comPtr) release() { c.call(2) }
+
 // ---------------------------------------------------------------- COM objects
 
 // A handler is a COM object we implement in Go: a vtable of callbacks plus the
@@ -403,9 +406,7 @@ func wndProc(h uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 		procPostQuitMessage.Call(0)
 		return 0
 	case 0x0010: // WM_CLOSE
-		if webview != nil {
-			webview.call(ctrlClose)
-		}
+		shutdown()
 		procDestroyWindow.Call(h)
 		if onCloseFn != nil {
 			onCloseFn()
@@ -414,6 +415,33 @@ func wndProc(h uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 	}
 	ret, _, _ := procDefWindowProc.Call(h, uintptr(msg), wparam, lparam)
 	return ret
+}
+
+// shutdown closes the WebView2 controller and drops the references this
+// package holds. Skipping it leaves Chromium to tear itself down while the
+// process is exiting, which is where a shutdown complaint comes from.
+func shutdown() {
+	if controller != nil {
+		controller.call(ctrlClose)
+		controller.release()
+		controller = nil
+	}
+	if webview != nil {
+		webview.release()
+		webview = nil
+	}
+	if pendingEnv != nil {
+		pendingEnv.release()
+		pendingEnv = nil
+	}
+	fmt.Println("window: controller closed")
+}
+
+// Close asks the window to close, which runs the shutdown path above.
+func Close() {
+	if hwnd != 0 {
+		procPostMessage.Call(hwnd, 0x0010 /* WM_CLOSE */, 0, 0)
+	}
 }
 
 func resize() {

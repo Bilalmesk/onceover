@@ -50,7 +50,10 @@ func cmdUI(args []string) {
 				fmt.Println("window: created, WebView2 initialised, page navigated")
 				time.Sleep(time.Duration(*smoke) * time.Second)
 				fmt.Println("PASS: window opened and stayed open")
-				os.Exit(0)
+				// Close the way a person would, and let the message loop
+				// finish: exiting from here would leave WebView2 to tear
+				// itself down during process exit.
+				window.Close()
 			case <-time.After(45 * time.Second):
 				fmt.Println("FAIL: window: WebView2 did not initialise within 45s")
 				os.Exit(1)
@@ -64,5 +67,8 @@ func cmdUI(args []string) {
 	})
 	if err != nil {
 		fatal("window: " + err.Error())
+	}
+	if *smoke > 0 {
+		fmt.Println("PASS: window closed cleanly")
 	}
 }

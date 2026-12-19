@@ -25,9 +25,9 @@ Everything runs on the machine. No account, no upload, no model, no key.
 | Redaction of typed fields | **proven** | step 3 of the demo guide is blurred |
 | Typed text from keystrokes on Windows | **unproven** | the hook fires; `ToUnicode` decoded no character on a hosted runner (run 50533807586) |
 | Typed text read back off the field | **proven on Linux** | with the keystroke text stripped from the events, the guide still says `Type "Acme Studios"` |
-| Capture on Windows (GDI/gdigrab) | **not written yet** | this is the next slice; `windows` CI job is in place to prove it |
-| Mouse/keyboard hooks on Windows | **not written yet** | as above |
-| The app window (Win32 frame + WebView2) | **built, unproven** | `internal/window`; the windows job runs `ui --smoke 3` and fails if WebView2 does not initialise |
+| Capture on Windows (GDI BitBlt) | **proven** | run 50533807586: a real 1024x768 desktop captured at 10 fps |
+| Mouse and keyboard hooks on Windows | **proven** | run 50533807586: a click landed within 12 px of where it was sent, and the keyboard callback fired |
+| The app window (Win32 frame + WebView2) | **proven** | run 50541604293: environment, controller and navigation completed on the ui thread; `PASS: window opened and stayed open` |
 | The installer | **not written yet** | later slice |
 
 The Windows job in `.github/workflows/ci.yml` runs `go build`, `go vet`, `go test`
