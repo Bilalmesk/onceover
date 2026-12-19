@@ -1,0 +1,67 @@
+# Onceover
+
+Record a task once on screen. Get three things out of it, with no editing:
+
+- a **clip** worth watching: the screen in a rounded card, the camera pushing in on
+  the action, a clean pointer, clicks that pulse, and the waiting cut out;
+- a **guide**: one step per action, each with a screenshot cropped to the control,
+  the control outlined, and a line of text read off the screen;
+- a **walkthrough**: the same steps as a clickable page, where clicking the
+  highlighted control moves to the next step and can play that moment of the clip.
+
+Everything runs on the machine. No account, no upload, no model, no key.
+
+## Status, honestly split
+
+| Area | State | Evidence |
+| --- | --- | --- |
+| Capture (Linux, Xvfb framebuffer) | **proven** | `demo/run-demo.sh` records a real 1600x900 display for 26 s |
+| Event stream (clicks, moves, typing) | **proven** on Linux via the demo driver | `demo/drive.py`, `events.jsonl` |
+| Camera path (zoom, glide, clamp) | **proven** | `internal/camera` tests + frames inspected |
+| Clip render (card, shadow, pointer, pulse) | **proven** | `out/clip.mp4`, frames checked by eye |
+| Idle compression | **proven** | `internal/timeline` tests, 26 s -> 15.7 s on the demo |
+| Guide (crop, outline, OCR label, blur) | **proven** | `out/guide.html`, screenshots checked |
+| Walkthrough | **proven** | `out/demo.html` |
+| Redaction of typed fields | **proven** | step 3 of the demo guide is blurred |
+| Capture on Windows (GDI/gdigrab) | **not written yet** | this is the next slice; `windows` CI job is in place to prove it |
+| Mouse/keyboard hooks on Windows | **not written yet** | as above |
+| Desktop app window, installer, Arabic UI | **not written yet** | later slices |
+
+The Windows job in `.github/workflows/ci.yml` runs `go build`, `go vet`, `go test`
+and a two-second real capture on `windows-latest`. Until it has run, nothing
+Windows-side is proven.
+
+## How it works
+
+```
+capture ──► source.mp4 + events.jsonl        (internal/capture)
+              │
+              ├─► timeline: drop the idle time          (internal/timeline)
+              ├─► camera:   where to look, per frame    (internal/camera)
+              ├─► render:   composite -> ffmpeg -> mp4  (internal/render)
+              ├─► guide:    steps, shots, OCR, HTML     (internal/guide)
+              └─► demo:     clickable walkthrough       (internal/demo)
+```
+
+A take is a directory: `take.json`, `source.mp4`, `events.jsonl`, `out/`.
+
+## Run it
+
+```sh
+go build -o bin/onceover ./cmd/onceover
+bash demo/run-demo.sh /tmp/onetake/take1          # records the demo take
+./bin/onceover build --dir /tmp/onetake/take1 --title "How to create an invoice in Ledgerly" --app Ledgerly
+```
+
+Needs `ffmpeg`, `tesseract`, `Xvfb`, `xdotool` and Chrome for the demo capture.
+The OCR pass is optional (`--no-ocr`): without it the guide says "Click here"
+instead of the control's own label.
+
+## Known imperfections in the current output
+
+- One label in the demo guide reads "Total" where the click was on the VAT
+  toggle; the switch has no text of its own and the nearest text won the vote.
+- Labels are read from pixels, so an all-caps label can come back lower case.
+- The source is 1600x900, so a 2.3x zoom is an upscale and looks soft. Capturing
+  at 1920x1080 or higher fixes it.
+- The clip is silent. No narration, no music.

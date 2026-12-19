@@ -1,0 +1,283 @@
+//go:build windows
+
+package capture
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"syscall"
+	"time"
+	"unsafe"
+
+	"github.com/Bilalmesk/onceover/internal/model"
+)
+
+// Windows capture: BitBlt from the screen device context into a top-down DIB,
+// one frame at a time. No cgo, no driver, no external capture service; the
+// same frames the desktop is showing, cursor excluded because the renderer
+// draws its own.
+
+var (
+	user32 = syscall.NewLazyDLL("user32.dll")
+	gdi32  = syscall.NewLazyDLL("gdi32.dll")
+
+	procGetDC                  = user32.NewProc("GetDC")
+	procReleaseDC              = user32.NewProc("ReleaseDC")
+	procGetSystemMetrics       = user32.NewProc("GetSystemMetrics")
+	procSetProcessDPIAware     = user32.NewProc("SetProcessDPIAware")
+	procCreateCompatibleDC     = gdi32.NewProc("CreateCompatibleDC")
+	procCreateCompatibleBitmap = gdi32.NewProc("CreateCompatibleBitmap")
+	procSelectObject           = gdi32.NewProc("SelectObject")
+	procBitBlt                 = gdi32.NewProc("BitBlt")
+	procGetDIBits              = gdi32.NewProc("GetDIBits")
+	procDeleteObject           = gdi32.NewProc("DeleteObject")
+	procDeleteDC               = gdi32.NewProc("DeleteDC")
+)
+
+const (
+	smXVirtualScreen  = 76
+	smYVirtualScreen  = 77
+	smCxVirtualScreen = 78
+	smCyVirtualScreen = 79
+
+	srcCopy    = 0x00CC0020
+	captureBlt = 0x40000000
+	dibRGB     = 0
+	biRGB      = 0
+)
+
+type bitmapInfoHeader struct {
+	Size          uint32
+	Width         int32
+	Height        int32
+	Planes        uint16
+	BitCount      uint16
+	Compression   uint32
+	SizeImage     uint32
+	XPelsPerMeter int32
+	YPelsPerMeter int32
+	ClrUsed       uint32
+	ClrImportant  uint32
+}
+
+type bitmapInfo struct {
+	Header bitmapInfoHeader
+	Colors [1]uint32
+}
+
+// GDOptions describe a Windows capture.
+type GDOptions struct {
+	Dir     string
+	FPS     int
+	Seconds float64
+	Name    string
+	// Region, when non-zero, captures only that rectangle of the virtual
+	// desktop instead of the whole thing.
+	Region [4]int
+}
+
+type screenGrabber struct {
+	hdcScreen syscall.Handle
+	hdcMem    syscall.Handle
+	hBitmap   syscall.Handle
+	old       uintptr
+	info      bitmapInfo
+	w, h      int
+	buf       []byte
+}
+
+func openGrabber(region [4]int) (*screenGrabber, error) {
+	// Physical pixels, so the capture matches what the person sees on a
+	// scaled display.
+	_, _, _ = procSetProcessDPIAware.Call()
+
+	x, y := region[0], region[1]
+	w, h := region[2], region[3]
+	if w <= 0 || h <= 0 {
+		vx, _, _ := procGetSystemMetrics.Call(smXVirtualScreen)
+		vy, _, _ := procGetSystemMetrics.Call(smYVirtualScreen)
+		vw, _, _ := procGetSystemMetrics.Call(smCxVirtualScreen)
+		vh, _, _ := procGetSystemMetrics.Call(smCyVirtualScreen)
+		x, y, w, h = int(int32(vx)), int(int32(vy)), int(int32(vw)), int(int32(vh))
+	}
+	if w <= 0 || h <= 0 {
+		return nil, errors.New("screen reports no size")
+	}
+
+	hdcScreen, _, err := procGetDC.Call(0)
+	if hdcScreen == 0 {
+		return nil, fmt.Errorf("GetDC: %v", err)
+	}
+	hdcMem, _, err := procCreateCompatibleDC.Call(hdcScreen)
+	if hdcMem == 0 {
+		return nil, fmt.Errorf("CreateCompatibleDC: %v", err)
+	}
+	hBitmap, _, err := procCreateCompatibleBitmap.Call(hdcScreen, uintptr(w), uintptr(h))
+	if hBitmap == 0 {
+		return nil, fmt.Errorf("CreateCompatibleBitmap: %v", err)
+	}
+	old, _, _ := procSelectObject.Call(hdcMem, hBitmap)
+
+	g := &screenGrabber{
+		hdcScreen: syscall.Handle(hdcScreen),
+		hdcMem:    syscall.Handle(hdcMem),
+		hBitmap:   syscall.Handle(hBitmap),
+		old:       old,
+		w:         w,
+		h:         h,
+		buf:       make([]byte, w*h*4),
+	}
+	g.info.Header = bitmapInfoHeader{
+		Size:        uint32(unsafe.Sizeof(bitmapInfoHeader{})),
+		Width:       int32(w),
+		Height:      -int32(h), // top-down
+		Planes:      1,
+		BitCount:    32,
+		Compression: biRGB,
+		SizeImage:   uint32(w * h * 4),
+	}
+	g.originX, g.originY = x, y
+	return g, nil
+}
+
+// origin is the top-left of the captured region in virtual desktop coordinates.
+func (g *screenGrabber) origin() (int, int) { return g.originX, g.originY }
+
+// Grab fills the frame buffer with the current screen as BGRA.
+func (g *screenGrabber) Grab() ([]byte, error) {
+	ok, _, err := procBitBlt.Call(uintptr(g.hdcMem), 0, 0, uintptr(g.w), uintptr(g.h),
+		uintptr(g.hdcScreen), uintptr(g.originX), uintptr(g.originY), srcCopy|captureBlt)
+	if ok == 0 {
+		return nil, fmt.Errorf("BitBlt: %v", err)
+	}
+	got, _, err := procGetDIBits.Call(uintptr(g.hdcMem), uintptr(g.hBitmap), 0, uintptr(g.h),
+		uintptr(unsafe.Pointer(&g.buf[0])), uintptr(unsafe.Pointer(&g.info)), dibRGB)
+	if got == 0 {
+		return nil, fmt.Errorf("GetDIBits: %v", err)
+	}
+	return g.buf, nil
+}
+
+// Size reports the capture size.
+func (g *screenGrabber) Size() (int, int) { return g.w, g.h }
+
+// Close releases the GDI objects.
+func (g *screenGrabber) Close() {
+	procSelectObject.Call(uintptr(g.hdcMem), g.old)
+	procDeleteObject.Call(uintptr(g.hBitmap))
+	procDeleteDC.Call(uintptr(g.hdcMem))
+	procReleaseDC.Call(0, uintptr(g.hdcScreen))
+}
+
+// RecordGD captures the desktop for the requested time and encodes source.mp4.
+// It needs ffmpeg on PATH or next to the executable.
+func RecordGD(o GDOptions) (*model.Take, error) {
+	if o.FPS == 0 {
+		o.FPS = 24
+	}
+	g, err := openGrabber(o.Region)
+	if err != nil {
+		return nil, err
+	}
+	defer g.Close()
+	w, h := g.Size()
+
+	take := &model.Take{
+		Name: o.Name, Width: w, Height: h, FPS: o.FPS,
+		Start: model.Now(), OS: "windows", Source: "gdi-bitblt",
+	}
+	if err := writeTake(o.Dir, take); err != nil {
+		return nil, err
+	}
+
+	rawPath := filepath.Join(o.Dir, "frames.raw")
+	raw, err := os.Create(rawPath)
+	if err != nil {
+		return nil, err
+	}
+	start := time.Now()
+	dur := time.Duration(o.Seconds * float64(time.Second))
+	frames := 0
+	for {
+		elapsed := time.Since(start)
+		if elapsed > dur {
+			break
+		}
+		want := int(elapsed.Seconds()*float64(o.FPS)) + 1
+		for frames < want {
+			frame, err := g.Grab()
+			if err != nil {
+				raw.Close()
+				return nil, err
+			}
+			if _, err := raw.Write(frame); err != nil {
+				raw.Close()
+				return nil, err
+			}
+			frames++
+		}
+		next := start.Add(time.Duration(float64(frames) / float64(o.FPS) * float64(time.Second)))
+		if d := time.Until(next); d > time.Millisecond {
+			time.Sleep(d - time.Millisecond)
+		} else {
+			time.Sleep(time.Millisecond)
+		}
+	}
+	if err := raw.Close(); err != nil {
+		return nil, err
+	}
+	if frames == 0 {
+		return nil, errors.New("captured no frames")
+	}
+
+	if err := encodeRaw(rawPath, filepath.Join(o.Dir, "source.mp4"), w, h, o.FPS); err != nil {
+		return nil, err
+	}
+	_ = os.Remove(rawPath)
+
+	take.DurationM = int64(float64(frames) / float64(o.FPS) * 1000)
+	if err := writeTake(o.Dir, take); err != nil {
+		return nil, err
+	}
+	return take, nil
+}
+
+// encodeRaw turns the captured BGRA frames into source.mp4.
+func encodeRaw(rawPath, out string, w, h, fps int) error {
+	ff, err := ffmpegPath()
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(ff, "-y", "-v", "error",
+		"-f", "rawvideo", "-pix_fmt", "bgra",
+		"-s", fmt.Sprintf("%dx%d", w, h),
+		"-r", fmt.Sprint(fps), "-i", rawPath,
+		"-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "14",
+		"-pix_fmt", "yuv420p", out)
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("encode source: %w", err)
+	}
+	return nil
+}
+
+// ffmpegPath finds ffmpeg: beside the executable first, so a shipped copy is
+// always preferred over whatever happens to be installed.
+func ffmpegPath() (string, error) {
+	if exe, err := os.Executable(); err == nil {
+		p := filepath.Join(filepath.Dir(exe), "ffmpeg.exe")
+		if _, err := os.Stat(p); err == nil {
+			return p, nil
+		}
+	}
+	if p, err := exec.LookPath("ffmpeg"); err == nil {
+		return p, nil
+	}
+	if p, err := exec.LookPath("ffmpeg.exe"); err == nil {
+		return p, nil
+	}
+	return "", errors.New("ffmpeg not found: put ffmpeg.exe next to onceover.exe or on PATH")
+}

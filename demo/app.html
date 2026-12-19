@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ledgerly</title>
+<style>
+  :root{
+    --ink:#0f172a; --muted:#64748b; --line:#e3e8f0; --bg:#f5f7fb; --card:#ffffff;
+    --accent:#4f46e5; --accent-soft:#eef0ff;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;width:100%;overflow:hidden;
+    font-family:system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;
+    color:var(--ink);background:var(--bg);-webkit-font-smoothing:antialiased}
+  .titlebar{height:44px;display:flex;align-items:center;justify-content:space-between;
+    padding:0 0 0 18px;background:#fff;border-bottom:1px solid var(--line)}
+  .brand{display:flex;align-items:center;gap:10px;font-weight:650;letter-spacing:-.01em}
+  .mark{width:22px;height:22px;border-radius:6px;background:linear-gradient(135deg,#6366f1,#4338ca)}
+  .wctl{display:flex;height:44px}
+  .wctl div{width:46px;display:flex;align-items:center;justify-content:center;color:#64748b}
+  .wctl div:hover{background:#f1f5f9}
+  .wctl .close:hover{background:#e11d48;color:#fff}
+  .body{display:flex;height:calc(100% - 44px)}
+  .side{width:240px;background:#fff;border-right:1px solid var(--line);padding:22px 14px;display:flex;flex-direction:column}
+  .nav{display:flex;flex-direction:column;gap:2px;margin-top:6px}
+  .nav a{display:flex;align-items:center;gap:11px;padding:10px 12px;border-radius:9px;
+    color:#475569;text-decoration:none;font-size:14.5px;font-weight:500}
+  .nav a.on{background:var(--accent-soft);color:var(--accent);font-weight:600}
+  .nav svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+  .sidefoot{margin-top:auto;display:flex;align-items:center;gap:10px;padding:10px 8px;border-top:1px solid var(--line)}
+  .avatar{width:30px;height:30px;border-radius:50%;background:#e0e7ff;color:#4338ca;
+    display:flex;align-items:center;justify-content:center;font-size:12.5px;font-weight:700}
+  .who{font-size:13px;line-height:1.25}
+  .who span{display:block;color:var(--muted);font-size:11.5px}
+  main{flex:1;padding:26px 40px 0;position:relative}
+  .head{display:flex;align-items:flex-start;justify-content:space-between;height:96px}
+  h1{margin:6px 0 2px;font-size:27px;letter-spacing:-.02em;font-weight:680}
+  .sub{color:var(--muted);font-size:13.5px}
+  .btn{display:inline-flex;align-items:center;gap:8px;height:40px;padding:0 16px;border-radius:9px;
+    border:1px solid var(--line);background:#fff;font-size:14px;font-weight:600;color:#1e293b;cursor:pointer;
+    font-family:inherit}
+  .btn.primary{background:var(--accent);border-color:var(--accent);color:#fff;box-shadow:0 1px 2px rgba(79,70,229,.35)}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;
+    box-shadow:0 1px 2px rgba(15,23,42,.04),0 8px 24px rgba(15,23,42,.04)}
+  .empty{position:absolute;left:48px;top:160px;width:calc(100% - 88px);height:560px;display:flex;
+    flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:6px}
+  .empty .art{width:74px;height:74px;border-radius:18px;background:var(--accent-soft);
+    display:flex;align-items:center;justify-content:center;margin-bottom:8px}
+  .empty h2{margin:0;font-size:18px;font-weight:650}
+  .empty p{margin:0;color:var(--muted);font-size:14px}
+  .form{position:absolute;left:48px;top:160px;width:calc(100% - 88px);height:660px;padding:28px 32px;display:none}
+  .grid{display:grid;grid-template-columns:1fr 420px;gap:28px}
+  label{display:block;font-size:12.5px;font-weight:600;color:#475569;margin:0 0 7px}
+  input.in{width:540px;height:40px;border:1px solid var(--line);border-radius:9px;background:#fbfcfe;
+    padding:0 13px;font-size:14.5px;color:#0f172a;font-family:inherit;outline:none}
+  input.in::placeholder{color:#94a3b8}
+  input.in:focus{border-color:#a5b4fc;background:#fff;box-shadow:0 0 0 3px #eef0ff}
+  .ro{width:540px;height:40px;border:1px solid var(--line);border-radius:9px;background:#fbfcfe;
+    display:flex;align-items:center;padding:0 13px;font-size:14.5px}
+  .fld{margin-bottom:20px}
+  .fld.right .ro{width:420px}
+  .sect{margin-top:6px;font-size:12.5px;font-weight:700;letter-spacing:.06em;color:#94a3b8;text-transform:uppercase}
+  .row{display:grid;grid-template-columns:540px 200px 1fr;gap:20px;align-items:center;margin-top:12px}
+  .row input.in{width:100%}
+  .rowhead{font-size:12px;font-weight:600;color:#94a3b8;margin-top:14px}
+  .addline{display:inline-flex;align-items:center;height:36px;padding:0 12px;margin-top:16px;
+    border:1px dashed #cbd5e1;border-radius:8px;color:#475569;font-size:13.5px;font-weight:600;cursor:pointer}
+  .totals{margin-top:6px;display:flex;flex-direction:column;gap:10px;align-items:flex-end}
+  .trow{display:flex;justify-content:space-between;width:340px;font-size:14px;color:#475569}
+  .trow b{color:var(--ink)}
+  .switch{width:44px;height:24px;border-radius:999px;background:#cbd5e1;position:relative;transition:background .15s;cursor:pointer}
+  .switch i{position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#fff;
+    box-shadow:0 1px 2px rgba(0,0,0,.2);transition:left .15s}
+  .switch.on{background:var(--accent)}
+  .switch.on i{left:23px}
+  .vatrow{display:flex;align-items:center;gap:10px;font-size:14px;color:#475569}
+  .foot{position:absolute;left:0;right:0;bottom:0;height:88px;border-top:1px solid var(--line);
+    display:flex;align-items:center;justify-content:flex-end;gap:12px;padding:0 32px;background:#fff;
+    border-radius:0 0 14px 14px}
+  table{width:100%;border-collapse:collapse;margin-top:6px;font-size:14px}
+  th{text-align:left;font-size:11.5px;letter-spacing:.06em;text-transform:uppercase;color:#94a3b8;
+    padding:12px 14px;border-bottom:1px solid var(--line)}
+  td{padding:15px 14px;border-bottom:1px solid #f1f5f9}
+  .pill{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 10px;border-radius:999px;
+    background:#e8f7ef;color:#0f7a4a;font-size:12px;font-weight:650}
+  .toast{position:absolute;right:40px;bottom:120px;display:none;align-items:center;gap:10px;
+    background:#0f172a;color:#fff;padding:13px 16px;border-radius:11px;font-size:13.5px;
+    box-shadow:0 12px 30px rgba(15,23,42,.25)}
+  .toast .dot{width:8px;height:8px;border-radius:50%;background:#34d399}
+</style>
+</head>
+<body>
+  <div class="titlebar">
+    <div class="brand"><div class="mark"></div>Ledgerly</div>
+    <div class="wctl">
+      <div><svg width="10" height="10" viewBox="0 0 10 10"><rect y="5" width="10" height="1" fill="currentColor"/></svg></div>
+      <div><svg width="10" height="10" viewBox="0 0 10 10"><rect x=".5" y=".5" width="9" height="9" fill="none" stroke="currentColor"/></svg></div>
+      <div class="close"><svg width="10" height="10" viewBox="0 0 10 10"><path d="M0 0l10 10M10 0L0 10" stroke="currentColor"/></svg></div>
+    </div>
+  </div>
+  <div class="body">
+    <aside class="side">
+      <nav class="nav">
+        <a href="#"><svg viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/></svg>Dashboard</a>
+        <a class="on" href="#"><svg viewBox="0 0 24 24"><path d="M6 3h12v18l-6-4-6 4z"/></svg>Invoices</a>
+        <a href="#"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.4"/><path d="M4.5 20c1.2-3.6 4-5.4 7.5-5.4s6.3 1.8 7.5 5.4"/></svg>Clients</a>
+        <a href="#"><svg viewBox="0 0 24 24"><path d="M4 19V9m5 10V5m5 14v-7m5 7V8"/></svg>Reports</a>
+        <a href="#"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v3m0 12v3M3 12h3m12 0h3"/></svg>Settings</a>
+      </nav>
+      <div class="sidefoot"><div class="avatar">BM</div><div class="who">Bilal Meskine<span>Studio account</span></div></div>
+    </aside>
+    <main>
+      <div class="head">
+        <div>
+          <h1>Invoices</h1>
+          <div class="sub">Draft, send and track what you are owed.</div>
+        </div>
+        <button class="btn primary" id="newinv">New invoice</button>
+      </div>
+
+      <div class="card empty" id="empty">
+        <div class="art"><svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="#4f46e5" stroke-width="1.6"><path d="M6 3h12v18l-6-4-6 4z"/><path d="M9 8h6M9 11.5h4"/></svg></div>
+        <h2>No invoices yet</h2>
+        <p>Create your first invoice and it will show up here.</p>
+      </div>
+
+      <div class="card form" id="form">
+        <div class="grid">
+          <div>
+            <div class="fld"><label>Customer</label><input class="in" id="cust" placeholder="Client or company name" autocomplete="off" spellcheck="false"></div>
+            <div class="fld"><label>Email</label><input class="in" id="email" placeholder="billing@company.com" autocomplete="off" spellcheck="false"></div>
+          </div>
+          <div>
+            <div class="fld right"><label>Invoice number</label><div class="ro">INV-0042</div></div>
+            <div class="fld right"><label>Due date</label><div class="ro">30 Dec 2026</div></div>
+          </div>
+        </div>
+
+        <div class="sect">Line items</div>
+        <div class="row rowhead"><div>Description</div><div>Amount</div><div></div></div>
+        <div class="row">
+          <input class="in" id="desc" placeholder="What are you billing for?" autocomplete="off" spellcheck="false">
+          <input class="in" id="amt" placeholder="0.00" autocomplete="off" spellcheck="false" inputmode="decimal">
+          <div></div>
+        </div>
+        <div class="addline">+ Add line item</div>
+
+        <div class="totals">
+          <div class="trow"><span>Subtotal</span><b id="sub">0.00</b></div>
+          <div class="trow"><span class="vatrow"><span class="switch" id="vat"><i></i></span>VAT 20%</span><b id="vata">0.00</b></div>
+          <div class="trow" style="font-size:16px"><span>Total</span><b id="total">0.00</b></div>
+        </div>
+
+        <div class="foot">
+          <button class="btn ghost">Save draft</button>
+          <button class="btn primary" id="export">Save &amp; export</button>
+        </div>
+      </div>
+
+      <div class="card" id="list" style="display:none;padding:6px 8px 8px">
+        <table>
+          <thead><tr><th>Invoice</th><th>Customer</th><th>Issued</th><th>Total</th><th>Status</th></tr></thead>
+          <tbody>
+            <tr><td><b>INV-0042</b></td><td id="lcust">Acme Studios</td><td>19 Dec 2026</td><td id="ltotal">1,440.00</td>
+              <td><span class="pill">Exported</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="toast" id="toast"><span class="dot"></span><span id="toastmsg">Invoice exported</span></div>
+    </main>
+  </div>
+<script>
+  const $ = id => document.getElementById(id);
+  const money = n => n.toFixed(2);
+  function recalc(){
+    const sub = parseFloat(($('amt').value||'0').replace(/[^0-9.]/g,'')) || 0;
+    const on = $('vat').classList.contains('on');
+    const vat = on ? sub*0.2 : 0;
+    $('sub').textContent = money(sub);
+    $('vata').textContent = money(vat);
+    $('total').textContent = money(sub+vat);
+  }
+  $('newinv').onclick = () => { $('empty').style.display='none'; $('form').style.display='block'; };
+  $('amt').oninput = recalc;
+  $('vat').onclick = () => { $('vat').classList.toggle('on'); recalc(); };
+  // Report the real geometry in the window title so the driver clicks what is
+  // actually on screen instead of a guess.
+  const IDS = ['newinv','cust','email','desc','amt','vat','export'];
+  window.__rects = () => {
+    const o = {};
+    for (const id of IDS) {
+      const el = $(id); if (!el) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width === 0) continue;
+      o[id] = [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)];
+    }
+    return o;
+  };
+  const report = () => { document.title = 'RECTS ' + JSON.stringify(window.__rects()); };
+  report();
+  setInterval(report, 700);
+  $('export').onclick = () => {
+    $('lcust').textContent = $('cust').value || 'Acme Studios';
+    $('ltotal').textContent = $('total').textContent;
+    $('form').style.display='none'; $('list').style.display='block';
+    $('toast').style.display='flex';
+    $('toastmsg').textContent = 'INV-0042 exported as PDF';
+  };
+</script>
+</body>
+</html>

@@ -1,0 +1,176 @@
+// Package demo turns the same steps into a clickable walkthrough: one screen,
+// one pulsing hotspot, click it and the next step appears. If the clip was
+// rendered, the walkthrough can also play the matching moment of it.
+package demo
+
+import (
+	"encoding/base64"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/Bilalmesk/onceover/internal/guide"
+	"github.com/Bilalmesk/onceover/internal/project"
+)
+
+type stepJS struct {
+	Title string  `json:"title"`
+	Det   string  `json:"detail"`
+	Img   string  `json:"img"`
+	X     float64 `json:"x"`
+	Y     float64 `json:"y"`
+	W     float64 `json:"w"`
+	H     float64 `json:"h"`
+	T     float64 `json:"t"`
+}
+
+// HTML writes the interactive walkthrough.
+func HTML(p *project.Project, steps []guide.Step, o guide.Options, outPath string) error {
+	dir := p.Out("guide")
+	var data []stepJS
+	for _, s := range steps {
+		b, err := os.ReadFile(filepath.Join(dir, s.Image))
+		if err != nil {
+			return err
+		}
+		data = append(data, stepJS{
+			Title: s.Title, Det: s.Detail,
+			Img: "data:image/png;base64," + base64.StdEncoding.EncodeToString(b),
+			X:   s.Hot[0], Y: s.Hot[1], W: s.Hot[2], H: s.Hot[3], T: s.Out,
+		})
+	}
+	title := o.Title
+	if title == "" {
+		title = "Walkthrough"
+	}
+	clip := ""
+	if _, err := os.Stat(p.Out("clip.mp4")); err == nil {
+		clip = "clip.mp4"
+	}
+
+	var b strings.Builder
+	b.WriteString(`<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>` + esc(title) + `</title>
+<style>
+  :root{--ink:#0f172a;--muted:#64748b;--accent:#4f46e5;--line:#e6ebf3}
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%}
+  body{background:#0b0f17;color:#e8eefc;font-family:system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;
+    display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:28px}
+  .stage{position:relative;width:min(1100px,92vw);border-radius:16px;overflow:hidden;
+    box-shadow:0 30px 80px rgba(0,0,0,.55);background:#111827}
+  .stage img{display:block;width:100%;height:auto}
+  .hot{position:absolute;border:2px solid #818cf8;border-radius:10px;cursor:pointer;
+    box-shadow:0 0 0 9999px rgba(6,10,18,.55);transition:box-shadow .2s,border-color .2s}
+  .hot:hover{border-color:#c7d2fe;box-shadow:0 0 0 9999px rgba(6,10,18,.4)}
+  .hot::after{content:"";position:absolute;inset:-6px;border-radius:14px;
+    animation:pulse 1.9s infinite;border:2px solid rgba(129,140,248,.55)}
+  @keyframes pulse{0%{transform:scale(1);opacity:.9}70%{transform:scale(1.06);opacity:0}100%{opacity:0}}
+  .bar{width:min(1100px,92vw);display:flex;align-items:center;gap:16px}
+  .num{flex:0 0 auto;font-variant-numeric:tabular-nums;color:#94a3b8;font-size:13px;letter-spacing:.08em;text-transform:uppercase}
+  .cap{flex:1;min-width:0}
+  .cap h1{margin:0;font-size:19px;font-weight:650;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .cap p{margin:2px 0 0;color:#94a3b8;font-size:13.5px}
+  .btn{border:1px solid #263243;background:#131a26;color:#e8eefc;border-radius:9px;height:36px;padding:0 14px;
+    font-size:13.5px;font-weight:600;cursor:pointer;font-family:inherit}
+  .btn:hover{background:#1a2331}
+  .btn[disabled]{opacity:.4;cursor:default}
+  .prog{width:min(1100px,92vw);height:3px;background:#1b2432;border-radius:2px;overflow:hidden}
+  .prog i{display:block;height:100%;background:linear-gradient(90deg,#6366f1,#a5b4fc);width:0;transition:width .25s}
+  .video{position:absolute;inset:0;display:none}
+  .video video{width:100%;height:100%;display:block}
+</style>
+</head>
+<body>
+<div class="stage" id="stage">
+  <img id="shot" alt="">
+  <div class="hot" id="hot"></div>
+  <div class="video" id="vidwrap"><video id="vid" playsinline></video></div>
+</div>
+<div class="bar">
+  <div class="num" id="num">Step 1</div>
+  <div class="cap"><h1 id="title"></h1><p id="detail"></p></div>
+  <button class="btn" id="prev">Back</button>
+  <button class="btn" id="play">Play this step</button>
+  <button class="btn" id="next">Next</button>
+</div>
+<div class="prog"><i id="prog"></i></div>
+<script>
+const STEPS = `)
+	b.WriteString(jsonSteps(data))
+	b.WriteString(`;
+const CLIP = ` + strconv.Quote(clip) + `;
+let i = 0;
+const $ = id => document.getElementById(id);
+function render(){
+  const s = STEPS[i];
+  $('shot').src = s.img;
+  $('title').textContent = s.title;
+  $('detail').textContent = s.detail || '';
+  $('num').textContent = 'Step ' + (i+1) + ' of ' + STEPS.length;
+  const hot = $('hot');
+  hot.style.left = (s.x*100) + '%';
+  hot.style.top = (s.y*100) + '%';
+  hot.style.width = (s.w*100) + '%';
+  hot.style.height = (s.h*100) + '%';
+  hot.style.display = 'block';
+  $('prog').style.width = ((i+1)/STEPS.length*100) + '%';
+  $('prev').disabled = i === 0;
+  $('next').disabled = i === STEPS.length-1;
+  $('play').disabled = !CLIP || s.t < 0;
+  $('vidwrap').style.display = 'none';
+}
+function stop(){ const v=$('vid'); v.pause(); $('vidwrap').style.display='none'; $('hot').style.display='block'; }
+$('hot').onclick = () => { if (i < STEPS.length-1) { i++; render(); } };
+$('next').onclick = () => { if (i < STEPS.length-1) { i++; render(); } };
+$('prev').onclick = () => { if (i > 0) { i--; render(); } };
+$('play').onclick = () => {
+  if (!CLIP) return;
+  const s = STEPS[i], v = $('vid');
+  $('vidwrap').style.display = 'block';
+  $('hot').style.display = 'none';
+  if (v.getAttribute('src') !== CLIP) v.setAttribute('src', CLIP);
+  v.currentTime = Math.max(0, s.t/1000);
+  const end = (i+1 < STEPS.length ? STEPS[i+1].t/1000 : s.t/1000 + 3);
+  v.ontimeupdate = () => { if (v.currentTime >= end) { v.pause(); stop(); } };
+  v.play();
+};
+document.addEventListener('keydown', e => {
+  if (e.key === 'ArrowRight') $('next').click();
+  if (e.key === 'ArrowLeft') $('prev').click();
+  if (e.key === 'Escape') stop();
+});
+render();
+</script>
+</body></html>`)
+	return os.WriteFile(outPath, []byte(b.String()), 0o644)
+}
+
+func jsonSteps(s []stepJS) string {
+	var b strings.Builder
+	b.WriteString("[\n")
+	for i, st := range s {
+		b.WriteString(`{"title":` + strconv.Quote(st.Title) + `,"detail":` + strconv.Quote(st.Det) +
+			`,"img":` + strconv.Quote(st.Img) +
+			`,"x":` + f(st.X) + `,"y":` + f(st.Y) + `,"w":` + f(st.W) + `,"h":` + f(st.H) +
+			`,"t":` + f(st.T) + `}`)
+		if i < len(s)-1 {
+			b.WriteString(",")
+		}
+		b.WriteString("\n")
+	}
+	b.WriteString("]")
+	return b.String()
+}
+
+func f(v float64) string { return strconv.FormatFloat(v, 'f', 4, 64) }
+
+func esc(s string) string {
+	r := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;")
+	return r.Replace(s)
+}

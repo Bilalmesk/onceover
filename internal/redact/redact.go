@@ -1,0 +1,140 @@
+// Package redact hides what the person typed into a field. It is not a guess
+// about what looks private: the recorder knows which fields received text and
+// which of those the person marked sensitive, so the same rectangle is blurred
+// in the video and in the guide.
+package redact
+
+import (
+	"image"
+
+	"github.com/Bilalmesk/onceover/internal/model"
+)
+
+// Span is one region to hide, active over a window of source time.
+type Span struct {
+	Start, End float64 // ms; End 0 means to the end of the take
+	Rect       image.Rectangle
+}
+
+// Spans derives the redactions from the event stream.
+func Spans(evs []model.Event) []Span {
+	var out []Span
+	for _, e := range evs {
+		if e.Type != "type" || !e.Sens {
+			continue
+		}
+		r := image.Rect(0, 0, 0, 0)
+		if len(e.Field) == 4 {
+			r = image.Rect(e.Field[0], e.Field[1], e.Field[0]+e.Field[2], e.Field[1]+e.Field[3])
+		} else {
+			// No field geometry: cover the control the typing started in.
+			r = image.Rect(e.X-150, e.Y-24, e.X+150, e.Y+24)
+		}
+		out = append(out, Span{Start: float64(e.T), End: 0, Rect: r})
+	}
+	return out
+}
+
+// Blur applies every span active at time t, in place. Radius is in source
+// pixels; it is scaled so the text is unreadable rather than merely soft.
+func Blur(img *image.RGBA, spans []Span, t float64, radius int) {
+	for _, s := range spans {
+		if t < s.Start || (s.End > 0 && t > s.End) {
+			continue
+		}
+		BoxBlur(img, s.Rect, radius)
+	}
+}
+
+// BoxBlur blurs a rectangle in place with three box passes, which is close
+// enough to a gaussian for text to be gone.
+func BoxBlur(img *image.RGBA, r image.Rectangle, radius int) {
+	if radius < 1 {
+		radius = 1
+	}
+	r = r.Intersect(img.Bounds())
+	if r.Empty() {
+		return
+	}
+	w, h := r.Dx(), r.Dy()
+	// Work on a copy of the region.
+	tmp := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		src := img.Pix[(r.Min.Y+y)*img.Stride+r.Min.X*4:]
+		copy(tmp.Pix[y*tmp.Stride:y*tmp.Stride+w*4], src[:w*4])
+	}
+	for pass := 0; pass < 3; pass++ {
+		boxH(tmp, radius)
+		boxV(tmp, radius)
+	}
+	for y := 0; y < h; y++ {
+		dst := img.Pix[(r.Min.Y+y)*img.Stride+r.Min.X*4:]
+		copy(dst[:w*4], tmp.Pix[y*tmp.Stride:y*tmp.Stride+w*4])
+	}
+}
+
+func boxH(img *image.RGBA, radius int) {
+	w, h := img.Rect.Dx(), img.Rect.Dy()
+	tmp := make([]uint8, w*4)
+	for y := 0; y < h; y++ {
+		row := img.Pix[y*img.Stride:]
+		var sum [4]int
+		// Seed the window.
+		for x := -radius; x <= radius; x++ {
+			i := clamp(x, 0, w-1) * 4
+			for c := 0; c < 4; c++ {
+				sum[c] += int(row[i+c])
+			}
+		}
+		n := 2*radius + 1
+		for x := 0; x < w; x++ {
+			for c := 0; c < 4; c++ {
+				tmp[x*4+c] = uint8(sum[c] / n)
+			}
+			add := clamp(x+radius+1, 0, w-1) * 4
+			rem := clamp(x-radius, 0, w-1) * 4
+			for c := 0; c < 4; c++ {
+				sum[c] += int(row[add+c]) - int(row[rem+c])
+			}
+		}
+		copy(row[:w*4], tmp)
+	}
+}
+
+func boxV(img *image.RGBA, radius int) {
+	w, h := img.Rect.Dx(), img.Rect.Dy()
+	tmp := make([]uint8, h*4)
+	for x := 0; x < w; x++ {
+		var sum [4]int
+		for y := -radius; y <= radius; y++ {
+			i := clamp(y, 0, h-1)*img.Stride + x*4
+			for c := 0; c < 4; c++ {
+				sum[c] += int(img.Pix[i+c])
+			}
+		}
+		n := 2*radius + 1
+		for y := 0; y < h; y++ {
+			for c := 0; c < 4; c++ {
+				tmp[y*4+c] = uint8(sum[c] / n)
+			}
+			add := clamp(y+radius+1, 0, h-1)*img.Stride + x*4
+			rem := clamp(y-radius, 0, h-1)*img.Stride + x*4
+			for c := 0; c < 4; c++ {
+				sum[c] += int(img.Pix[add+c]) - int(img.Pix[rem+c])
+			}
+		}
+		for y := 0; y < h; y++ {
+			copy(img.Pix[y*img.Stride+x*4:y*img.Stride+x*4+4], tmp[y*4:y*4+4])
+		}
+	}
+}
+
+func clamp(v, lo, hi int) int {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}

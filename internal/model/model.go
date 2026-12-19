@@ -1,0 +1,109 @@
+// Package model holds the on-disk types shared by the recorder, the camera,
+// the renderer and the guide builder. One take is a directory: take.json,
+// source.mp4, events.jsonl.
+package model
+
+import (
+	"bufio"
+	"encoding/json"
+	"os"
+	"sort"
+	"time"
+)
+
+// Event is one thing that happened on screen. T is milliseconds since the
+// Unix epoch so a recorder and a driver can write to the same file without
+// agreeing on a zero point; the take normalises to relative time on load.
+type Event struct {
+	T      int64  `json:"t"`                // epoch milliseconds
+	Type   string `json:"type"`             // move|click|scroll|key|type|focus|drag
+	X      int    `json:"x,omitempty"`      // source pixels
+	Y      int    `json:"y,omitempty"`      //
+	DX     int    `json:"dx,omitempty"`     // scroll
+	DY     int    `json:"dy,omitempty"`     //
+	Button int    `json:"button,omitempty"` // 1 left
+	Key    string `json:"key,omitempty"`    // "Enter", "ctrl+s"
+	Text   string `json:"text,omitempty"`   // typed run
+	Title  string `json:"title,omitempty"`  // foreground window title
+	Sens   bool   `json:"sensitive,omitempty"`
+	Field  []int  `json:"field,omitempty"` // x,y,w,h of the field typed into
+}
+
+// Take is take.json.
+type Take struct {
+	Name      string `json:"name"`
+	Width     int    `json:"width"`
+	Height    int    `json:"height"`
+	FPS       int    `json:"fps"`
+	DurationM int64  `json:"duration_ms"`
+	Start     int64  `json:"start_epoch_ms"`
+	OS        string `json:"os"`
+	Source    string `json:"source"` // how frames were captured
+	App       string `json:"app,omitempty"`
+}
+
+// LoadEvents reads events.jsonl and returns them sorted by time.
+func LoadEvents(path string) ([]Event, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var evs []Event
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 1<<20), 1<<22)
+	for sc.Scan() {
+		line := sc.Bytes()
+		if len(line) == 0 {
+			continue
+		}
+		var e Event
+		if err := json.Unmarshal(line, &e); err != nil {
+			continue // a truncated last line is not a reason to lose the take
+		}
+		if e.Type == "" || e.T == 0 {
+			continue
+		}
+		evs = append(evs, e)
+	}
+	sort.Slice(evs, func(i, j int) bool { return evs[i].T < evs[j].T })
+	return evs, sc.Err()
+}
+
+// SaveEvents writes events as jsonl.
+func SaveEvents(path string, evs []Event) error {
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	w := bufio.NewWriter(f)
+	enc := json.NewEncoder(w)
+	for _, e := range evs {
+		if err := enc.Encode(e); err != nil {
+			return err
+		}
+	}
+	return w.Flush()
+}
+
+// Relative shifts every event to milliseconds from start, dropping anything
+// outside the capture window.
+func Relative(evs []Event, start int64, durMs int64) []Event {
+	out := make([]Event, 0, len(evs))
+	for _, e := range evs {
+		t := e.T - start
+		if t < 0 || (durMs > 0 && t > durMs+1500) {
+			continue
+		}
+		e.T = t
+		out = append(out, e)
+	}
+	return out
+}
+
+// EpochMs is a helper for recorders and drivers.
+func EpochMs(t time.Time) int64 { return t.UnixNano() / int64(time.Millisecond) }
+
+// Now is a helper for recorders and drivers.
+func Now() int64 { return EpochMs(time.Now()) }

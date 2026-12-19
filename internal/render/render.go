@@ -1,0 +1,620 @@
+// Package render turns a capture plus a camera path into the clip: the screen
+// sits in a rounded card on a dark field, the camera pushes in on the action,
+// the pointer is drawn cleanly, clicks pulse, and idle time is already gone by
+// the time we get here.
+package render
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/png"
+	"io"
+	"math"
+	"os"
+	"os/exec"
+
+	xdraw "golang.org/x/image/draw"
+	"golang.org/x/image/vector"
+
+	"github.com/Bilalmesk/onceover/internal/camera"
+	"github.com/Bilalmesk/onceover/internal/project"
+	"github.com/Bilalmesk/onceover/internal/redact"
+	"github.com/Bilalmesk/onceover/internal/timeline"
+)
+
+// Options are the look of the clip.
+type Options struct {
+	Out        string
+	W, H       int
+	FPS        int
+	Pad        int
+	Radius     int
+	CRF        int
+	Preset     string
+	BlurRadius int
+	Fast       bool // cheap resampling, for tests
+}
+
+// Defaults fills in a good look.
+func (o *Options) defaults() {
+	if o.W == 0 {
+		o.W = 1600
+	}
+	if o.H == 0 {
+		o.H = 900
+	}
+	if o.FPS == 0 {
+		o.FPS = 24
+	}
+	if o.Pad == 0 {
+		o.Pad = 30
+	}
+	if o.Radius == 0 {
+		o.Radius = 18
+	}
+	if o.CRF == 0 {
+		o.CRF = 19
+	}
+	if o.Preset == "" {
+		o.Preset = "medium"
+	}
+	if o.BlurRadius == 0 {
+		o.BlurRadius = 12
+	}
+}
+
+// Stats describes what was produced.
+type Stats struct {
+	Frames    int
+	Seconds   float64
+	CutMs     float64
+	SourceSec float64
+}
+
+type palette struct {
+	bgTop, bgBottom color.RGBA
+	glow            color.RGBA
+}
+
+var defaultPalette = palette{
+	bgTop:    color.RGBA{10, 14, 21, 255},
+	bgBottom: color.RGBA{19, 26, 39, 255},
+	glow:     color.RGBA{74, 91, 209, 255},
+}
+
+// Clip renders the project and writes an mp4.
+func Clip(p *project.Project, cam *camera.Cam, tl *timeline.Map, spans []redact.Span, opt Options) (Stats, error) {
+	opt.defaults()
+	var st Stats
+	vw, vh := p.Take.Width, p.Take.Height
+	if vw == 0 || vh == 0 {
+		return st, errors.New("take.json has no frame size")
+	}
+	srcFPS := p.Take.FPS
+	if srcFPS == 0 {
+		srcFPS = opt.FPS
+	}
+
+	// Card geometry: keep the source aspect ratio, pad the field.
+	cardH := opt.H - 2*opt.Pad
+	cardW := int(math.Round(float64(cardH) * float64(vw) / float64(vh)))
+	cardW &^= 1
+	cardX := (opt.W - cardW) / 2
+	cardY := opt.Pad
+	card := image.Rect(cardX, cardY, cardX+cardW, cardY+cardH)
+
+	base := buildBackdrop(opt.W, opt.H, card, opt.Radius, defaultPalette)
+	mask := roundMask(cardW, cardH, opt.Radius)
+
+	// Encoder.
+	enc := exec.Command("ffmpeg", "-y", "-v", "error",
+		"-f", "rawvideo", "-pix_fmt", "rgb24", "-s", fmt.Sprintf("%dx%d", opt.W, opt.H),
+		"-r", fmt.Sprint(opt.FPS), "-i", "-",
+		"-an", "-c:v", "libx264", "-preset", opt.Preset, "-crf", fmt.Sprint(opt.CRF),
+		"-pix_fmt", "yuv420p", "-movflags", "+faststart", opt.Out)
+	encIn, err := enc.StdinPipe()
+	if err != nil {
+		return st, err
+	}
+	var encErr = &errBuf{}
+	enc.Stderr = encErr
+	if err := enc.Start(); err != nil {
+		return st, fmt.Errorf("start ffmpeg encoder: %w", err)
+	}
+
+	// Decoder.
+	dec := exec.Command("ffmpeg", "-v", "error", "-i", p.Source(), "-f", "rawvideo", "-pix_fmt", "rgb24", "-")
+	decOut, err := dec.StdoutPipe()
+	if err != nil {
+		return st, err
+	}
+	dec.Stderr = &errBuf{}
+	if err := dec.Start(); err != nil {
+		return st, fmt.Errorf("start ffmpeg decoder: %w", err)
+	}
+
+	frameBytes := vw * vh * 3
+	frameBuf := make([]byte, frameBytes)
+	cur := image.NewRGBA(image.Rect(0, 0, vw, vh))
+	var frameEnd float64 = 1000 / float64(srcFPS)
+	haveFrame := false
+
+	w := bufio.NewWriterSize(encIn, 1<<20)
+	rgb := make([]byte, opt.W*opt.H*3)
+	canvas := image.NewRGBA(base.Bounds())
+	var lastRect camera.Rect
+	var lastScaled *image.RGBA
+	track := BuildTrack(p.Events, tl.Duration)
+	clicks := Clicks(p.Events)
+
+	totalFrames := int(math.Ceil(tl.Total / (1000 / float64(opt.FPS))))
+
+	for i := 0; i < totalFrames; i++ {
+		tOut := float64(i) * 1000 / float64(opt.FPS)
+		tSrc := tl.Src(tOut)
+		for frameEnd <= tSrc || !haveFrame {
+			if _, err := io.ReadFull(decOut, frameBuf); err != nil {
+				if err == io.EOF || err == io.ErrUnexpectedEOF {
+					break
+				}
+				return st, err
+			}
+			// ffmpeg hands back packed rgb24; the compositor works in RGBA.
+			for pi, qi := 0, 0; pi < len(frameBuf); pi, qi = pi+3, qi+4 {
+				cur.Pix[qi] = frameBuf[pi]
+				cur.Pix[qi+1] = frameBuf[pi+1]
+				cur.Pix[qi+2] = frameBuf[pi+2]
+				cur.Pix[qi+3] = 255
+			}
+			frameEnd += 1000 / float64(srcFPS)
+			haveFrame = true
+		}
+		if !haveFrame {
+			break
+		}
+
+		if len(spans) > 0 {
+			redact.Blur(cur, spans, tSrc, opt.BlurRadius)
+		}
+
+		rect := cam.At(tSrc)
+		var scaled *image.RGBA
+		if lastScaled != nil && math.Abs(rect.X-lastRect.X) < 0.4 && math.Abs(rect.Y-lastRect.Y) < 0.4 &&
+			math.Abs(rect.W-lastRect.W) < 0.4 && math.Abs(rect.H-lastRect.H) < 0.4 {
+			scaled = lastScaled
+		} else {
+			scaled = image.NewRGBA(image.Rect(0, 0, cardW, cardH))
+			src := image.Rect(int(rect.X), int(rect.Y), int(rect.X+rect.W), int(rect.Y+rect.H)).Intersect(cur.Bounds())
+			if src.Empty() {
+				src = cur.Bounds()
+			}
+			var scaler xdraw.Interpolator = xdraw.CatmullRom
+			if opt.Fast {
+				scaler = xdraw.ApproxBiLinear
+			}
+			scaler.Scale(scaled, scaled.Bounds(), cur, src, draw.Src, nil)
+			lastRect, lastScaled = rect, scaled
+		}
+
+		copy(canvas.Pix, base.Pix)
+		blendMasked(canvas, card.Min, scaled, mask)
+
+		// Pointer.
+		if px, py, vis := track.At(tSrc); vis {
+			cx := (px - rect.X) / rect.W * float64(cardW)
+			cy := (py - rect.Y) / rect.H * float64(cardH)
+			press := 1.0
+			for _, c := range clicks {
+				d := tSrc - float64(c.T)
+				if d >= 0 && d < 130 {
+					press = 1 - 0.12*(1-d/130)
+				}
+			}
+			drawPointer(canvas, card.Min.X+int(cx), card.Min.Y+int(cy), 27*press)
+			for _, c := range clicks {
+				d := tSrc - float64(c.T)
+				if d < -40 || d > 520 {
+					continue
+				}
+				rcx := (float64(c.X) - rect.X) / rect.W * float64(cardW)
+				rcy := (float64(c.Y) - rect.Y) / rect.H * float64(cardH)
+				prog := math.Max(0, d) / 520
+				drawPulse(canvas, card.Min.X+int(rcx), card.Min.Y+int(rcy), prog)
+			}
+		}
+
+		// The encoder takes packed rgb24; the canvas is RGBA.
+		for pi, qi := 0, 0; pi < len(canvas.Pix); pi, qi = pi+4, qi+3 {
+			rgb[qi] = canvas.Pix[pi]
+			rgb[qi+1] = canvas.Pix[pi+1]
+			rgb[qi+2] = canvas.Pix[pi+2]
+		}
+		if _, err := w.Write(rgb); err != nil {
+			return st, err
+		}
+		st.Frames++
+	}
+
+	if err := w.Flush(); err != nil {
+		return st, err
+	}
+	encIn.Close()
+	if err := enc.Wait(); err != nil {
+		return st, fmt.Errorf("encode: %w (%s)", err, encErr.String())
+	}
+	_ = dec.Process.Kill()
+	_ = dec.Wait()
+	st.Seconds = float64(st.Frames) / float64(opt.FPS)
+	st.CutMs = tl.Cut
+	st.SourceSec = tl.Duration / 1000
+	if st.Frames == 0 {
+		return st, errors.New("no frames rendered")
+	}
+	return st, nil
+}
+
+type errBuf struct{ b []byte }
+
+func (e *errBuf) Write(p []byte) (int, error) { e.b = append(e.b, p...); return len(p), nil }
+func (e *errBuf) String() string              { return string(e.b) }
+
+// buildBackdrop paints the field: a dark gradient with a soft glow behind the
+// card and a blurred shadow under it.
+func buildBackdrop(w, h int, card image.Rectangle, radius int, pal palette) *image.RGBA {
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		t := float64(y) / float64(h-1)
+		c := lerpColor(pal.bgTop, pal.bgBottom, t)
+		for x := 0; x < w; x++ {
+			i := y*img.Stride + x*4
+			img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = c.R, c.G, c.B, 255
+		}
+	}
+	// Glow behind the card.
+	gx := float64(card.Dx()) * 0.55
+	gy := float64(card.Dy()) * 0.75
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			dx := (float64(x) - float64(w)/2) / gx
+			dy := (float64(y) - float64(h)/2) / gy
+			d := math.Sqrt(dx*dx + dy*dy)
+			if d >= 1 {
+				continue
+			}
+			a := math.Pow(1-d, 2.2) * 0.30
+			i := y*img.Stride + x*4
+			img.Pix[i] = uint8(float64(img.Pix[i])*(1-a) + float64(pal.glow.R)*a)
+			img.Pix[i+1] = uint8(float64(img.Pix[i+1])*(1-a) + float64(pal.glow.G)*a)
+			img.Pix[i+2] = uint8(float64(img.Pix[i+2])*(1-a) + float64(pal.glow.B)*a)
+		}
+	}
+	// Shadow.
+	sh := image.NewRGBA(image.Rect(0, 0, w, h))
+	r := card.Add(image.Pt(-6, 6))
+	fillRoundRect(sh, r, radius+6, color.RGBA{0, 0, 0, 255})
+	redact.BoxBlur(sh, sh.Bounds(), 26)
+	for i := 0; i < len(sh.Pix); i += 4 {
+		a := float64(sh.Pix[i+3]) / 255 * 0.62
+		if a <= 0 {
+			continue
+		}
+		img.Pix[i] = uint8(float64(img.Pix[i]) * (1 - a))
+		img.Pix[i+1] = uint8(float64(img.Pix[i+1]) * (1 - a))
+		img.Pix[i+2] = uint8(float64(img.Pix[i+2]) * (1 - a))
+	}
+	return img
+}
+
+func roundMask(w, h, radius int) []uint8 {
+	m := make([]uint8, w*h)
+	rf := float64(radius)
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			var cov float64 = 1
+			// Distance into the corner arcs.
+			px, py := float64(x)+0.5, float64(y)+0.5
+			cx := math.Min(math.Max(px, rf), float64(w)-rf)
+			cy := math.Min(math.Max(py, rf), float64(h)-rf)
+			if (px < rf || px > float64(w)-rf) && (py < rf || py > float64(h)-rf) {
+				d := math.Hypot(px-cx, py-cy)
+				cov = clamp01(rf - d + 0.5)
+			}
+			m[y*w+x] = uint8(cov * 255)
+		}
+	}
+	return m
+}
+
+func blendMasked(dst *image.RGBA, at image.Point, src *image.RGBA, mask []uint8) {
+	w, h := src.Rect.Dx(), src.Rect.Dy()
+	for y := 0; y < h; y++ {
+		di := (at.Y+y)*dst.Stride + at.X*4
+		si := y * src.Stride
+		for x := 0; x < w; x++ {
+			a := int(mask[y*w+x])
+			if a == 0 {
+				continue
+			}
+			if a == 255 {
+				copy(dst.Pix[di:di+4], src.Pix[si:si+4])
+			} else {
+				ia := 255 - a
+				for c := 0; c < 3; c++ {
+					dst.Pix[di+c] = uint8((int(src.Pix[si+c])*a + int(dst.Pix[di+c])*ia) / 255)
+				}
+			}
+			di += 4
+			si += 4
+		}
+	}
+}
+
+func fillRoundRect(img *image.RGBA, r image.Rectangle, radius int, c color.RGBA) {
+	r = r.Intersect(img.Bounds())
+	if r.Empty() {
+		return
+	}
+	rf := float64(radius)
+	for y := r.Min.Y; y < r.Max.Y; y++ {
+		for x := r.Min.X; x < r.Max.X; x++ {
+			px, py := float64(x-r.Min.X)+0.5, float64(y-r.Min.Y)+0.5
+			w, h := float64(r.Dx()), float64(r.Dy())
+			cx := math.Min(math.Max(px, rf), w-rf)
+			cy := math.Min(math.Max(py, rf), h-rf)
+			cov := 1.0
+			if (px < rf || px > w-rf) && (py < rf || py > h-rf) {
+				cov = clamp01(rf - math.Hypot(px-cx, py-cy) + 0.5)
+			}
+			if cov <= 0 {
+				continue
+			}
+			i := y*img.Stride + x*4
+			a := cov * float64(c.A) / 255
+			img.Pix[i] = uint8(float64(img.Pix[i])*(1-a) + float64(c.R)*a)
+			img.Pix[i+1] = uint8(float64(img.Pix[i+1])*(1-a) + float64(c.G)*a)
+			img.Pix[i+2] = uint8(float64(img.Pix[i+2])*(1-a) + float64(c.B)*a)
+			img.Pix[i+3] = 255
+		}
+	}
+}
+
+var pointerPoly = [][2]float64{
+	{0, 0}, {0, 17.4}, {4.3, 13.5}, {7.0, 19.9}, {9.9, 18.6}, {7.2, 12.4}, {12.9, 12.4},
+}
+
+func drawPointer(img *image.RGBA, x, y int, height float64) {
+	s := height / 19.9
+	if s <= 0 {
+		return
+	}
+	// Shadow.
+	drawPoly(img, x+2, y+3, pointerPoly, s, color.RGBA{0, 0, 0, 90})
+	// Dark body, then white body inset, which reads as an outline.
+	drawPoly(img, x, y, pointerPoly, s, color.RGBA{17, 24, 39, 235})
+	cx, cy := centroid(pointerPoly)
+	inner := make([][2]float64, len(pointerPoly))
+	for i, p := range pointerPoly {
+		inner[i] = [2]float64{cx + (p[0]-cx)*0.78, cy + (p[1]-cy)*0.78}
+	}
+	drawPoly(img, x, y, inner, s, color.RGBA{255, 255, 255, 255})
+}
+
+func centroid(p [][2]float64) (float64, float64) {
+	var sx, sy float64
+	for _, q := range p {
+		sx += q[0]
+		sy += q[1]
+	}
+	return sx / float64(len(p)), sy / float64(len(p))
+}
+
+func drawPoly(img *image.RGBA, ox, oy int, poly [][2]float64, s float64, c color.RGBA) {
+	if len(poly) < 3 {
+		return
+	}
+	minX, minY := math.Inf(1), math.Inf(1)
+	maxX, maxY := math.Inf(-1), math.Inf(-1)
+	for _, p := range poly {
+		minX = math.Min(minX, p[0])
+		maxX = math.Max(maxX, p[0])
+		minY = math.Min(minY, p[1])
+		maxY = math.Max(maxY, p[1])
+	}
+	w := int(math.Ceil((maxX-minX)*s)) + 3
+	h := int(math.Ceil((maxY-minY)*s)) + 3
+	if w <= 0 || h <= 0 {
+		return
+	}
+	mask := image.NewAlpha(image.Rect(0, 0, w, h))
+	var r vector.Rasterizer
+	r.Reset(w, h)
+	r.MoveTo(float32((poly[0][0]-minX)*s+1), float32((poly[0][1]-minY)*s+1))
+	for _, p := range poly[1:] {
+		r.LineTo(float32((p[0]-minX)*s+1), float32((p[1]-minY)*s+1))
+	}
+	r.ClosePath()
+	r.Draw(mask, mask.Bounds(), image.NewUniform(color.Alpha{255}), image.Point{})
+	blendAlpha(img, ox+int(minX*s)-1, oy+int(minY*s)-1, mask, c)
+}
+
+func blendAlpha(dst *image.RGBA, ox, oy int, m *image.Alpha, c color.RGBA) {
+	b := dst.Bounds()
+	for y := 0; y < m.Rect.Dy(); y++ {
+		dy := oy + y
+		if dy < b.Min.Y || dy >= b.Max.Y {
+			continue
+		}
+		for x := 0; x < m.Rect.Dx(); x++ {
+			dx := ox + x
+			if dx < b.Min.X || dx >= b.Max.X {
+				continue
+			}
+			a := int(m.Pix[y*m.Stride+x]) * int(c.A) / 255
+			if a == 0 {
+				continue
+			}
+			i := dy*dst.Stride + dx*4
+			ia := 255 - a
+			dst.Pix[i] = uint8((int(dst.Pix[i])*ia + int(c.R)*a) / 255)
+			dst.Pix[i+1] = uint8((int(dst.Pix[i+1])*ia + int(c.G)*a) / 255)
+			dst.Pix[i+2] = uint8((int(dst.Pix[i+2])*ia + int(c.B)*a) / 255)
+			dst.Pix[i+3] = 255
+		}
+	}
+}
+
+func drawPulse(img *image.RGBA, cx, cy int, prog float64) {
+	if prog < 0 || prog > 1 {
+		return
+	}
+	radius := 10 + 30*ease(prog)
+	width := 3.2 * (1 - prog*0.5)
+	alpha := (1 - prog) * 200
+	// Filled dot at the start.
+	if prog < 0.18 {
+		a := (1 - prog/0.18) * 190
+		fillCircle(img, cx, cy, 7, color.RGBA{255, 255, 255, uint8(a)})
+	}
+	ring(img, cx, cy, radius, width, color.RGBA{255, 255, 255, uint8(alpha)})
+}
+
+func ring(img *image.RGBA, cx, cy int, radius, width float64, c color.RGBA) {
+	r0 := radius - width/2
+	r1 := radius + width/2
+	x0, x1 := cx-int(r1)-2, cx+int(r1)+2
+	y0, y1 := cy-int(r1)-2, cy+int(r1)+2
+	b := img.Bounds()
+	for y := y0; y <= y1; y++ {
+		if y < b.Min.Y || y >= b.Max.Y {
+			continue
+		}
+		for x := x0; x <= x1; x++ {
+			if x < b.Min.X || x >= b.Max.X {
+				continue
+			}
+			d := math.Hypot(float64(x-cx), float64(y-cy))
+			cov := clamp01(math.Min(d-r0, r1-d) + 0.5)
+			if cov <= 0 {
+				continue
+			}
+			a := cov * float64(c.A) / 255
+			i := y*img.Stride + x*4
+			img.Pix[i] = uint8(float64(img.Pix[i])*(1-a) + float64(c.R)*a)
+			img.Pix[i+1] = uint8(float64(img.Pix[i+1])*(1-a) + float64(c.G)*a)
+			img.Pix[i+2] = uint8(float64(img.Pix[i+2])*(1-a) + float64(c.B)*a)
+		}
+	}
+}
+
+func fillCircle(img *image.RGBA, cx, cy int, r float64, c color.RGBA) {
+	b := img.Bounds()
+	for y := cy - int(r) - 2; y <= cy+int(r)+2; y++ {
+		if y < b.Min.Y || y >= b.Max.Y {
+			continue
+		}
+		for x := cx - int(r) - 2; x <= cx+int(r)+2; x++ {
+			if x < b.Min.X || x >= b.Max.X {
+				continue
+			}
+			d := math.Hypot(float64(x-cx), float64(y-cy))
+			cov := clamp01(r - d + 0.5)
+			if cov <= 0 {
+				continue
+			}
+			a := cov * float64(c.A) / 255
+			i := y*img.Stride + x*4
+			img.Pix[i] = uint8(float64(img.Pix[i])*(1-a) + float64(c.R)*a)
+			img.Pix[i+1] = uint8(float64(img.Pix[i+1])*(1-a) + float64(c.G)*a)
+			img.Pix[i+2] = uint8(float64(img.Pix[i+2])*(1-a) + float64(c.B)*a)
+		}
+	}
+}
+
+func lerpColor(a, b color.RGBA, t float64) color.RGBA {
+	return color.RGBA{
+		R: uint8(float64(a.R) + (float64(b.R)-float64(a.R))*t),
+		G: uint8(float64(a.G) + (float64(b.G)-float64(a.G))*t),
+		B: uint8(float64(a.B) + (float64(b.B)-float64(a.B))*t),
+		A: 255,
+	}
+}
+
+func clamp01(v float64) float64 {
+	if v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
+
+func ease(t float64) float64 { return 1 - math.Pow(1-t, 2.2) }
+
+// Frame renders one composited frame at a source timestamp, for tests and for
+// the guide's screenshots.
+func Frame(p *project.Project, cam *camera.Cam, tSrc float64, opt Options) (*image.RGBA, error) {
+	opt.defaults()
+	vw, vh := p.Take.Width, p.Take.Height
+	cardH := opt.H - 2*opt.Pad
+	cardW := int(math.Round(float64(cardH) * float64(vw) / float64(vh)))
+	cardW &^= 1
+	card := image.Rect((opt.W-cardW)/2, opt.Pad, (opt.W-cardW)/2+cardW, opt.Pad+cardH)
+	base := buildBackdrop(opt.W, opt.H, card, opt.Radius, defaultPalette)
+	mask := roundMask(cardW, cardH, opt.Radius)
+
+	cur, err := ExtractFrame(p, tSrc)
+	if err != nil {
+		return nil, err
+	}
+	rect := cam.At(tSrc)
+	scaled := image.NewRGBA(image.Rect(0, 0, cardW, cardH))
+	src := image.Rect(int(rect.X), int(rect.Y), int(rect.X+rect.W), int(rect.Y+rect.H)).Intersect(cur.Bounds())
+	xdraw.CatmullRom.Scale(scaled, scaled.Bounds(), cur, src, draw.Src, nil)
+	blendMasked(base, card.Min, scaled, mask)
+	return base, nil
+}
+
+// ExtractFrame decodes one frame of the source at a timestamp.
+func ExtractFrame(p *project.Project, tSrc float64) (*image.RGBA, error) {
+	vw, vh := p.Take.Width, p.Take.Height
+	out := make([]byte, vw*vh*3)
+	cmd := exec.Command("ffmpeg", "-v", "error", "-ss", fmt.Sprintf("%.3f", tSrc/1000),
+		"-i", p.Source(), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-")
+	var stderr errBuf
+	cmd.Stderr = &stderr
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	_, rerr := io.ReadFull(stdout, out)
+	_ = cmd.Wait()
+	if rerr != nil {
+		return nil, fmt.Errorf("decode frame at %.0fms: %w (%s)", tSrc, rerr, stderr.String())
+	}
+	img := image.NewRGBA(image.Rect(0, 0, vw, vh))
+	for i := 0; i < vw*vh; i++ {
+		img.Pix[i*4] = out[i*3]
+		img.Pix[i*4+1] = out[i*3+1]
+		img.Pix[i*4+2] = out[i*3+2]
+		img.Pix[i*4+3] = 255
+	}
+	return img, nil
+}
+
+// SavePNG writes an image.
+func SavePNG(path string, img image.Image) error {
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return png.Encode(f, img)
+}
