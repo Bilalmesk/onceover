@@ -41,6 +41,9 @@ jobs:
       # is no Go pointer to derive it from, so the conversion is correct even
       # though the analyzer cannot tell.
       - name: vet
+        # -unsafeptr=false: a low-level hook callback receives an OS-owned
+        # pointer as uintptr by ABI, so there is no Go pointer to derive it
+        # from. Everything else in vet still runs.
         run: go vet -unsafeptr=false ./...
 
       - name: test
