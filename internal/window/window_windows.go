@@ -45,10 +45,11 @@ var (
 	procCoInitializeEx = ole32.NewProc("CoInitializeEx")
 	procCoUninitialize = ole32.NewProc("CoUninitialize")
 
-	procLoadLibrary   = kernel32.NewProc("LoadLibraryW")
-	procGetProcAddr   = kernel32.NewProc("GetProcAddress")
-	procPostMessage   = user32.NewProc("PostMessageW")
-	procGetModuleName = kernel32.NewProc("GetModuleFileNameW")
+	procLoadLibrary      = kernel32.NewProc("LoadLibraryW")
+	procGetProcAddr      = kernel32.NewProc("GetProcAddress")
+	procPostMessage      = user32.NewProc("PostMessageW")
+	procGetModuleName    = kernel32.NewProc("GetModuleFileNameW")
+	procGetCurrentThread = kernel32.NewProc("GetCurrentThreadId")
 )
 
 // WebView2 vtable slots, counted from the interface's first method after the
@@ -81,7 +82,14 @@ const (
 
 // wmAppInit is where WebView2 is created: after the message loop is running,
 // so nothing that waits on the loop can deadlock the loop itself.
-const wmAppInit = 0x8000 + 1
+const (
+	wmAppInit = 0x8000 + 1
+	// The controller is created from this message, on the thread that owns the
+	// window and pumps its queue. Creating it inside the environment callback
+	// is not the same thing: WebView2 may deliver that callback on a thread of
+	// its own, and a completion posted to a thread with no pump never arrives.
+	wmAppMakeController = 0x8000 + 2
+)
 
 // Options describe the window.
 type Options struct {
@@ -130,6 +138,8 @@ var (
 	webview     *comPtr
 	className   = "OnceoverWindow"
 	currentOpts Options
+	pendingEnv  *comPtr
+	uiThreadID  uint32
 )
 
 // comPtr is a COM interface pointer with a vtable we can index.
@@ -241,6 +251,10 @@ func Run(o Options) error {
 	handlerVtbl[2] = syscall.NewCallback(cbRelease)
 	handlerVtbl[3] = syscall.NewCallback(cbInvoke)
 
+	tid, _, _ := procGetCurrentThread.Call()
+	uiThreadID = uint32(tid)
+	fmt.Printf("window: ui thread %d\n", uiThreadID)
+
 	cls := utf16(className)
 	title := utf16(o.Title)
 	cursor, _, _ := procLoadCursor.Call(0, 32512 /* IDC_ARROW */)
@@ -299,6 +313,9 @@ func wndProc(h uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 	case wmAppInit:
 		startWebView(currentOpts)
 		return 0
+	case wmAppMakeController:
+		makeController()
+		return 0
 	case 0x0005: // WM_SIZE
 		if controller != nil {
 			resize()
@@ -330,8 +347,6 @@ func resize() {
 // ---------------------------------------------------------------- WebView2
 
 func startWebView(o Options) {
-	// Every step prints, because a window that never appears has to say where
-	// it stopped rather than leaving a timeout to be interpreted.
 	fmt.Println("window: creating the WebView2 environment")
 
 	loader := syscall.NewLazyDLL("WebView2Loader.dll")
@@ -367,70 +382,87 @@ func startWebView(o Options) {
 	}
 
 	envHandler := newHandler(func(hr int32, env unsafe.Pointer) {
-		fmt.Printf("window: environment callback hr=0x%x\n", uint32(hr))
+		ctid, _, _ := procGetCurrentThread.Call()
+		fmt.Printf("window: environment callback hr=0x%x on thread %d (ui %d)\n", uint32(hr), uint32(ctid), uiThreadID)
 		if hr < 0 || env == nil {
 			signalReady(fmt.Errorf("WebView2 environment failed: 0x%x (is the WebView2 runtime installed?)", uint32(hr)))
 			return
 		}
-		e := &comPtr{p: env}
-		ctlHandler := newHandler(func(hr int32, ctl unsafe.Pointer) {
-			fmt.Printf("window: controller callback hr=0x%x\n", uint32(hr))
-			if hr < 0 || ctl == nil {
-				signalReady(fmt.Errorf("WebView2 controller failed: 0x%x", uint32(hr)))
-				return
-			}
-			controller = &comPtr{p: ctl}
-			controller.call(ctrlPutIsVisible, 1)
-			resize()
-
-			var wv unsafe.Pointer
-			if r := controller.call(ctrlGetWebView, uintptr(unsafe.Pointer(&wv))); r < 0 || wv == nil {
-				signalReady(fmt.Errorf("get_CoreWebView2 failed: 0x%x", uint32(r)))
-				return
-			}
-			webview = &comPtr{p: wv}
-
-			// No context menu, no devtools, no status bar, no zoom control:
-			// this is an application window, not a browser.
-			var settings unsafe.Pointer
-			if webview.call(wvSettings, uintptr(unsafe.Pointer(&settings))) == 0 && settings != nil {
-				s := &comPtr{p: settings}
-				s.call(setAreDefaultContextMenusEnabled, 0)
-				s.call(setAreDevToolsEnabled, 0)
-				s.call(setIsStatusBarEnabled, 0)
-				s.call(setIsZoomControlEnabled, 0)
-			}
-
-			uri := utf16(o.URL)
-			if r := webview.call(wvNavigate, uintptr(unsafe.Pointer(uri))); r < 0 {
-				signalReady(fmt.Errorf("Navigate failed: 0x%x", uint32(r)))
-				return
-			}
-			fmt.Println("window: navigated to " + o.URL)
-			procSetWindowText.Call(hwnd, uintptr(unsafe.Pointer(utf16(o.Title))))
-			signalReady(nil)
-		})
-		e.call(envCreateController, hwnd, uintptr(ctlHandler.ptr()))
+		// The controller is created from the window's own message loop, not
+		// from here: this callback may be running on a thread that does not
+		// pump, and a completion posted to such a thread never arrives.
+		pendingEnv = &comPtr{p: env}
+		procPostMessage.Call(hwnd, wmAppMakeController, 0, 0)
 	})
 
-	envHandler.vtbl = uintptr(unsafe.Pointer(&handlerVtbl[0]))
-	// CreateCoreWebView2EnvironmentWithOptions(browserExecutableFolder,
-	// userDataFolder, environmentOptions, handler)
 	r, _, err := createEnv.Call(0, uintptr(unsafe.Pointer(userData)), 0, uintptr(envHandler.ptr()))
 	fmt.Printf("window: CreateCoreWebView2EnvironmentWithOptions returned 0x%x\n", uint32(r))
-	if int32(r) >= 0 {
-		// S_OK only means the request was accepted. If the completion handler
-		// never runs, that is a different fault from a bad return code and the
-		// log has to be able to tell them apart.
-		go func() {
-			time.Sleep(15 * time.Second)
-			if !readyOnce {
-				fmt.Println("window: the environment completion handler never fired")
-			}
-		}()
-	}
 	if int32(r) < 0 {
 		signalReady(fmt.Errorf("CreateCoreWebView2EnvironmentWithOptions: 0x%x (%v)", uint32(r), err))
+		return
+	}
+	go watchdog(20*time.Second, "no environment callback")
+}
+
+// makeController runs on the window's thread, inside its message loop.
+func makeController() {
+	if pendingEnv == nil {
+		signalReady(errors.New("controller asked for with no environment"))
+		return
+	}
+	ctlHandler := newHandler(func(hr int32, ctl unsafe.Pointer) {
+		ctid, _, _ := procGetCurrentThread.Call()
+		fmt.Printf("window: controller callback hr=0x%x on thread %d (ui %d)\n", uint32(hr), uint32(ctid), uiThreadID)
+		if hr < 0 || ctl == nil {
+			signalReady(fmt.Errorf("WebView2 controller failed: 0x%x", uint32(hr)))
+			return
+		}
+		controller = &comPtr{p: ctl}
+		controller.call(ctrlPutIsVisible, 1)
+		resize()
+
+		var wv unsafe.Pointer
+		if r := controller.call(ctrlGetWebView, uintptr(unsafe.Pointer(&wv))); r < 0 || wv == nil {
+			signalReady(fmt.Errorf("get_CoreWebView2 failed: 0x%x", uint32(r)))
+			return
+		}
+		webview = &comPtr{p: wv}
+
+		// No context menu, no devtools, no status bar, no zoom control: this
+		// is an application window, not a browser.
+		var settings unsafe.Pointer
+		if webview.call(wvSettings, uintptr(unsafe.Pointer(&settings))) == 0 && settings != nil {
+			s := &comPtr{p: settings}
+			s.call(setAreDefaultContextMenusEnabled, 0)
+			s.call(setAreDevToolsEnabled, 0)
+			s.call(setIsStatusBarEnabled, 0)
+			s.call(setIsZoomControlEnabled, 0)
+		}
+
+		uri := utf16(currentOpts.URL)
+		if r := webview.call(wvNavigate, uintptr(unsafe.Pointer(uri))); r < 0 {
+			signalReady(fmt.Errorf("Navigate failed: 0x%x", uint32(r)))
+			return
+		}
+		fmt.Println("window: navigated to " + currentOpts.URL)
+		signalReady(nil)
+	})
+
+	r := pendingEnv.call(envCreateController, hwnd, uintptr(ctlHandler.ptr()))
+	fmt.Printf("window: CreateCoreWebView2Controller returned 0x%x\n", uint32(r))
+	if r < 0 {
+		signalReady(fmt.Errorf("CreateCoreWebView2Controller: 0x%x", uint32(r)))
+		return
+	}
+	go watchdog(25*time.Second, "no controller callback")
+}
+
+// watchdog names the fault that has no error code: a request that was accepted
+// and whose completion never came back.
+func watchdog(d time.Duration, what string) {
+	time.Sleep(d)
+	if !readyOnce {
+		fmt.Println("window: " + what)
 	}
 }
 
