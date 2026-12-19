@@ -23,6 +23,8 @@ Everything runs on the machine. No account, no upload, no model, no key.
 | Guide (crop, outline, OCR label, blur) | **proven** | `out/guide.html`, screenshots checked |
 | Walkthrough | **proven** | `out/demo.html` |
 | Redaction of typed fields | **proven** | step 3 of the demo guide is blurred |
+| Typed text from keystrokes on Windows | **unproven** | the hook fires; `ToUnicode` decoded no character on a hosted runner (run 50533807586) |
+| Typed text read back off the field | **proven on Linux** | with the keystroke text stripped from the events, the guide still says `Type "Acme Studios"` |
 | Capture on Windows (GDI/gdigrab) | **not written yet** | this is the next slice; `windows` CI job is in place to prove it |
 | Mouse/keyboard hooks on Windows | **not written yet** | as above |
 | Desktop app window, installer, Arabic UI | **not written yet** | later slices |
@@ -96,4 +98,9 @@ legacy call and the modern one behave differently.
 The self-test now asserts that the keyboard hook fired at least once, and
 reports text decoding separately: a session with no keyboard layout can deliver
 keys and decode none of them, and that is a limitation to state, not a pass to
-fake. **Typed text has not been proven on Windows yet.**
+fake. **Typed text from keystrokes has not been proven on Windows yet.** The hook is
+proven to fire; decoding a character needs a keyboard layout the session may
+not have. The product answer is that typed text should not depend on the
+keyboard at all: the guide reads the field's value back off the screen, which
+is what the reader sees anyway, and that path is proven on Linux with the
+keystroke text removed from the events entirely.

@@ -270,3 +270,39 @@ func rectDist(r image.Rectangle, p image.Point) int {
 	dy := maxInt(maxInt(r.Min.Y-p.Y, p.Y-r.Max.Y), 0)
 	return dx + dy
 }
+
+// readFieldText reads the value inside a field. It is the fallback for a
+// session where the keyboard could not tell us what was typed: the field's own
+// pixels always can, and they are what the reader is being shown anyway.
+func readFieldText(shot *image.RGBA, field image.Rectangle) string {
+	field = field.Intersect(shot.Bounds())
+	if field.Empty() || field.Dx() < 40 {
+		return ""
+	}
+	// A little padding so the caret and the field's edges are not the only
+	// thing in the crop.
+	r := field.Inset(-6).Intersect(shot.Bounds())
+	region := upscale(cropRGBA(shot, r), 3)
+	for _, v := range []*image.RGBA{region, invert(region)} {
+		words := ocrWords(v, "7", 0)
+		var parts []string
+		for _, w := range words {
+			t := strings.TrimSpace(w.text)
+			if w.conf < 40 || !hasContent(t) {
+				continue
+			}
+			parts = append(parts, t)
+		}
+		if len(parts) > 0 {
+			out := strings.Join(parts, " ")
+			// The caret is a vertical bar at the end of the value, not part of
+			// what was typed.
+			out = strings.TrimRight(out, "|_ ")
+			if len(out) > 80 {
+				out = out[:80]
+			}
+			return out
+		}
+	}
+	return ""
+}

@@ -107,7 +107,10 @@ func cmdSelftest(args []string) {
 	if err := verifyDecode(src); err != nil {
 		fail("decode: %v", err)
 	}
-	fmt.Println("PASS: capture, hooks and decode all produced real data")
+	fmt.Println("PASS: capture, mouse and keyboard hooks produced real data")
+	if !sawType {
+		fmt.Println("UNPROVEN: no character was decoded in this session, so typed text is not proven on Windows")
+	}
 }
 
 // verifyDecode pulls one frame out of the capture and checks it has structure.

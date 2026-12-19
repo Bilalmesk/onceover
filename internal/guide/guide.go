@@ -163,11 +163,25 @@ func Derive(p *project.Project, cam *camera.Cam, tl *timeline.Map, o Options) ([
 				st.Title = "Click here"
 			}
 		case "type":
+			// The keyboard cannot always say what was typed: a session with no
+			// keyboard layout decodes no characters at all. The field itself
+			// always knows, and the field is what the reader will see, so read
+			// it back off the screen when the keystrokes gave us nothing.
+			if a.text == "" && !a.sens && len(a.field) == 4 {
+				a.text = readFieldText(shotImg, image.Rect(
+					a.field[0]-x0, a.field[1]-y0,
+					a.field[0]-x0+a.field[2], a.field[1]-y0+a.field[3]))
+			}
 			if a.sens {
 				st.Title = "Type the private value"
 				st.Detail = "Hidden automatically"
-			} else {
+			} else if a.text != "" {
 				st.Title = `Type "` + a.text + `"`
+				if label.Above != "" {
+					st.Detail = label.Above + " field"
+				}
+			} else {
+				st.Title = "Type in the field"
 				if label.Above != "" {
 					st.Detail = label.Above + " field"
 				}
