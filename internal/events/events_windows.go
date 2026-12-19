@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -37,6 +38,7 @@ var (
 	procSetCursorPos      = user32.NewProc("SetCursorPos")
 	procMouseEvent        = user32.NewProc("mouse_event")
 	procKeybdEvent        = user32.NewProc("keybd_event")
+	procSendInput         = user32.NewProc("SendInput")
 )
 
 const (
@@ -96,6 +98,11 @@ type Recorder struct {
 	lastMove  int64
 	lastWin   string
 	lastClick int64
+
+	// Counters, not events: proof the callback fired even when a key could not
+	// be turned into text.
+	keysSeen  int64
+	mouseSeen int64
 
 	mouseHook uintptr
 	keyHook   uintptr
@@ -236,6 +243,13 @@ func (r *Recorder) pollForeground() {
 	}
 }
 
+// Counts reports how many mouse and keyboard callbacks fired. This is the
+// evidence that the hooks are delivering, separate from whether the keys could
+// be decoded into text.
+func (r *Recorder) Counts() (keys, mouse int64) {
+	return atomic.LoadInt64(&r.keysSeen), atomic.LoadInt64(&r.mouseSeen)
+}
+
 // Snapshot copies the events collected so far.
 func (r *Recorder) Snapshot() []model.Event {
 	r.mu.Lock()
@@ -273,6 +287,7 @@ func mouseProc(nCode int32, wParam uintptr, lParam uintptr) uintptr {
 			x := int(ms.Pt.X) - r.originX
 			y := int(ms.Pt.Y) - r.originY
 			now := model.Now()
+			atomic.AddInt64(&r.mouseSeen, 1)
 			switch wParam {
 			case wmMousemove:
 				if now-r.lastMove >= moveThrottleMs {
@@ -302,6 +317,7 @@ func keyProc(nCode int32, wParam uintptr, lParam uintptr) uintptr {
 		r := active
 		activeMu.Unlock()
 		if r != nil {
+			atomic.AddInt64(&r.keysSeen, 1)
 			kb := (*kbllHook)(unsafe.Pointer(lParam))
 			now := model.Now()
 			if ch, ok := charFor(kb.VkCode, kb.ScanCode); ok && ch >= 32 {
@@ -316,6 +332,12 @@ func keyProc(nCode int32, wParam uintptr, lParam uintptr) uintptr {
 				r.mu.Unlock()
 			} else {
 				name := keyName(kb.VkCode)
+				if name == "" {
+					// A key we cannot decode is still a key that happened, and
+					// saying so is what makes a broken layout visible instead
+					// of invisible.
+					name = fmt.Sprintf("vk:%d", kb.VkCode)
+				}
 				if name != "" {
 					r.mu.Lock()
 					r.flushTypingLocked()
@@ -387,11 +409,48 @@ func SyntheticClick(x, y int) {
 	procMouseEvent.Call(mouseEventLeftUp, 0, 0, 0, 0)
 }
 
-// SyntheticType sends a printable character through the real input path.
+// SyntheticType sends a printable character through the real input path, using
+// SendInput, which is what a person's keyboard actually produces. keybd_event
+// stays as a fallback because it is the one API that has never been removed.
 func SyntheticType(vk uint32) {
+	if sendKey(vk) {
+		return
+	}
 	procKeybdEvent.Call(uintptr(vk), 0, 0, 0)
 	time.Sleep(25 * time.Millisecond)
 	procKeybdEvent.Call(uintptr(vk), 0, keyEventKeyUp, 0)
+}
+
+type keybdInput struct {
+	Vk    uint16
+	Scan  uint16
+	Flags uint32
+	Time  uint32
+	Extra uintptr
+}
+
+type input struct {
+	Type uint32
+	_    uint32 // padding to the union's alignment
+	Ki   keybdInput
+	_    [8]byte
+}
+
+// sendKey injects one key press and release with SendInput.
+func sendKey(vk uint32) bool {
+	const (
+		inputKeyboard = 1
+		keyUp         = 0x0002
+	)
+	var in [2]input
+	in[0].Type = inputKeyboard
+	in[0].Ki.Vk = uint16(vk)
+	in[1].Type = inputKeyboard
+	in[1].Ki.Vk = uint16(vk)
+	in[1].Ki.Flags = keyUp
+	size := unsafe.Sizeof(in[0])
+	n, _, _ := procSendInput.Call(2, uintptr(unsafe.Pointer(&in[0])), size)
+	return n == 2
 }
 
 // Describe renders the stream for a log line.

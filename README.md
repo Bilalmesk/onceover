@@ -71,3 +71,29 @@ instead of the control's own label.
 - **Digits stay Western in both languages**, including inside Arabic text: 7 خطوات, 15.9 ثانية, 1920x1080. The interface is full of sizes, resolutions and timestamps, and Western digits read faster in a mixed line.
 - **Control names are never translated.** A step that says `Click "Save & export"` keeps the English in quotes in Arabic too, because that is the text the reader will see on their own screen. The sentence around it is translated; the quoted label is not.
 - Arabic strings are written by me, not by a native speaker. They are reviewed before anything ships.
+
+## What the Windows runner told us
+
+Run 50532532980 at `72f8295` failed the self-test on one line:
+
+    capture: 1024x768 10fps 2000ms
+    hooks: 2 events: click(420,320) focus(0,0)
+    FAIL: no typed text recorded - the keyboard hook is not delivering
+
+What that log proves and what it does not: the capture path works on a hosted
+runner at its real 1024x768, the mouse hook delivers a click with its
+coordinates, and the message loop pumps. The keyboard side produced nothing at
+all, which is ambiguous - a hook that never fired and a hook that fired but
+could not decode the key look identical from outside.
+
+So the recorder now counts callbacks: `Counts()` reports how many keyboard and
+mouse callbacks fired, separately from whether a key could be turned into text.
+A key that cannot be decoded is still emitted as `key` with `vk:<code>` instead
+of being dropped. Injection in the self-test uses `SendInput`, with
+`keybd_event` as a fallback, because a hosted runner is exactly where the
+legacy call and the modern one behave differently.
+
+The self-test now asserts that the keyboard hook fired at least once, and
+reports text decoding separately: a session with no keyboard layout can deliver
+keys and decode none of them, and that is a limitation to state, not a pass to
+fake. **Typed text has not been proven on Windows yet.**

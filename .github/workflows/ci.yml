@@ -49,6 +49,10 @@ jobs:
       - name: test
         run: go test ./...
 
+      # The self-test asserts that the keyboard hook fires, and reports text
+      # decoding separately: a hosted runner can deliver keys and decode none
+      # of them if it has no keyboard layout. Typed text on Windows is not yet
+      # proven; see the README.
       - name: real capture and real input
         shell: pwsh
         run: |
