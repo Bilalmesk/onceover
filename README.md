@@ -65,3 +65,9 @@ instead of the control's own label.
 - The source is 1600x900, so a 2.3x zoom is an upscale and looks soft. Capturing
   at 1920x1080 or higher fixes it.
 - The clip is silent. No narration, no music.
+
+## Writing rules for the interface
+
+- **Digits stay Western in both languages**, including inside Arabic text: 7 خطوات, 15.9 ثانية, 1920x1080. The interface is full of sizes, resolutions and timestamps, and Western digits read faster in a mixed line.
+- **Control names are never translated.** A step that says `Click "Save & export"` keeps the English in quotes in Arabic too, because that is the text the reader will see on their own screen. The sentence around it is translated; the quoted label is not.
+- Arabic strings are written by me, not by a native speaker. They are reviewed before anything ships.

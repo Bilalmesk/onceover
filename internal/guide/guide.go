@@ -5,6 +5,7 @@ package guide
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"image"
 	"image/color"
@@ -425,6 +426,27 @@ func boxV(img *image.RGBA, radius int) {
 			copy(img.Pix[y*img.Stride+x*4:y*img.Stride+x*4+4], col[y*4:y*4+4])
 		}
 	}
+}
+
+// SaveSteps writes the step list next to the outputs, so the app can show a
+// take without re-reading the pixels.
+func SaveSteps(p *project.Project, steps []Step) error {
+	type row struct {
+		N      int     `json:"n"`
+		Title  string  `json:"title"`
+		Detail string  `json:"detail,omitempty"`
+		Out    float64 `json:"out_ms"`
+		Image  string  `json:"image"`
+	}
+	rows := make([]row, 0, len(steps))
+	for _, s := range steps {
+		rows = append(rows, row{N: s.N, Title: s.Title, Detail: s.Detail, Out: s.Out, Image: s.Image})
+	}
+	b, err := json.MarshalIndent(rows, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(p.Out("steps.json"), append(b, byte(10)), 0o644)
 }
 
 // HTML writes the self-contained guide.

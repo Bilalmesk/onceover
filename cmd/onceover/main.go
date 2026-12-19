@@ -29,6 +29,8 @@ func main() {
 		cmdRecord(os.Args[2:])
 	case "build":
 		cmdBuild(os.Args[2:])
+	case "serve":
+		cmdServe(os.Args[2:])
 	case "selftest":
 		cmdSelftest(os.Args[2:])
 	case "version":
@@ -119,6 +121,9 @@ func cmdBuild(args []string) {
 		for _, s := range steps {
 			fmt.Printf("  %d. %s  (t=%.1fs -> clip %.1fs)\n", s.N, s.Title, float64(s.T)/1000, s.Out/1000)
 		}
+	}
+	if err := guide.SaveSteps(p, steps); err != nil {
+		fatal("steps: " + err.Error())
 	}
 	if *only == "" || *only == "guide" {
 		if err := guide.HTML(p, steps, guide.Options{RTL: *rtl, Title: *title, AppName: *app}, p.Out("guide.html")); err != nil {
