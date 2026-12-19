@@ -31,9 +31,9 @@ func cmdServe(args []string) {
 		fatal(err.Error())
 	}
 	fmt.Printf("window: %s\n", url)
-	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-		fatal(err.Error())
-	}
+	// startEngine is already serving on its listener; this only waits.
+	_ = srv
+	select {}
 }
 
 // startEngine brings the loopback server up and returns its URL. The server is
@@ -72,6 +72,8 @@ func engineMux(root, uiDir, tok string) *http.ServeMux {
 	}
 
 	mux := http.NewServeMux()
+	eng := newEngine(root, tok)
+	eng.routes(mux)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
 			http.NotFound(w, r)
@@ -132,19 +134,23 @@ func engineMux(root, uiDir, tok string) *http.ServeMux {
 }
 
 type takeRow struct {
-	Name    string  `json:"name"`
-	Width   int     `json:"width"`
-	Height  int     `json:"height"`
-	Seconds float64 `json:"seconds"`
-	Clip    bool    `json:"clip"`
-	Guide   bool    `json:"guide"`
-	Demo    bool    `json:"demo"`
-	Steps   int     `json:"steps"`
+	Name     string  `json:"name"`
+	Width    int     `json:"width"`
+	Height   int     `json:"height"`
+	Seconds  float64 `json:"seconds"`
+	Clip     bool    `json:"clip"`
+	Guide    bool    `json:"guide"`
+	Demo     bool    `json:"demo"`
+	Steps    int     `json:"steps"`
+	Modified int64   `json:"modified"` // unix ms, so the window can show the newest
 }
 
 func listTakes(root string) ([]takeRow, error) {
 	ents, err := os.ReadDir(root)
 	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil // nothing recorded yet is not a failure
+		}
 		return nil, err
 	}
 	var out []takeRow
@@ -163,6 +169,9 @@ func listTakes(root string) ([]takeRow, error) {
 			Guide:   exists(p.Out("guide.html")),
 			Demo:    exists(p.Out("demo.html")),
 		}
+		if st, err := os.Stat(filepath.Join(root, e.Name(), "take.json")); err == nil {
+			row.Modified = st.ModTime().UnixMilli()
+		}
 		if b, err := os.ReadFile(p.Out("steps.json")); err == nil {
 			var steps []struct {
 				Title string `json:"title"`
@@ -173,7 +182,13 @@ func listTakes(root string) ([]takeRow, error) {
 		}
 		out = append(out, row)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	// Newest first: the window shows the take that was just made.
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Modified != out[j].Modified {
+			return out[i].Modified > out[j].Modified
+		}
+		return out[i].Name < out[j].Name
+	})
 	return out, nil
 }
 

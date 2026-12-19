@@ -1,0 +1,45 @@
+[
+  {
+    "n": 1,
+    "title": "Click \"New invoice\"",
+    "out_ms": 1826,
+    "image": "step-01.png"
+  },
+  {
+    "n": 2,
+    "title": "Type \"Acme Studios\"",
+    "out_ms": 4376,
+    "image": "step-02.png"
+  },
+  {
+    "n": 3,
+    "title": "Type the private value",
+    "detail": "Hidden automatically",
+    "out_ms": 6306,
+    "image": "step-03.png"
+  },
+  {
+    "n": 4,
+    "title": "Type \"Design retainer, December\"",
+    "out_ms": 9444,
+    "image": "step-04.png"
+  },
+  {
+    "n": 5,
+    "title": "Type \"1200\"",
+    "out_ms": 10681,
+    "image": "step-05.png"
+  },
+  {
+    "n": 6,
+    "title": "Click \"Total\"",
+    "out_ms": 12503,
+    "image": "step-06.png"
+  },
+  {
+    "n": 7,
+    "title": "Click \"Save \u0026 export\"",
+    "out_ms": 14338,
+    "image": "step-07.png"
+  }
+]

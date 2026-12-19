@@ -111,6 +111,50 @@ jobs:
           if (Test-Path $lnk) { throw "Start menu shortcut survived the uninstall" }
           if (Test-Path $desk) { throw "desktop shortcut survived the uninstall" }
 
+      # The whole thing, the way he will use it: the packaged app's own engine
+      # records the runner's real screen, stops, and builds the clip, the guide
+      # and the walkthrough. No command line anywhere in this step.
+      - name: record and build through the engine
+        shell: pwsh
+        run: |
+          $log = Join-Path $PWD "serve.log"
+          $p = Start-Process -FilePath ".\onceover.exe" -ArgumentList "serve --dir takes --ui ui" -PassThru -RedirectStandardOutput $log
+          $url = $null
+          for ($i = 0; $i -lt 60 -and -not $url; $i++) {
+            Start-Sleep -Milliseconds 500
+            if (Test-Path $log) {
+              $m = Select-String -Path $log -Pattern 'http://\S+' | Select-Object -First 1
+              if ($m) { $url = $m.Matches[0].Value }
+            }
+          }
+          if (-not $url) { throw "engine never printed a url" }
+          Write-Host "engine at $url"
+          $base = ($url -split '\?')[0].TrimEnd('/')
+          $tok = ($url -split 'token=')[1]
+
+          Invoke-RestMethod -Method Post "$base/api/session/start?token=$tok" | Out-Null
+          Start-Sleep -Seconds 4
+          $stopped = Invoke-RestMethod -Method Post "$base/api/session/stop?token=$tok"
+          Write-Host "recorded $($stopped.take) for $($stopped.seconds) s"
+          if (-not $stopped.take) { throw "no take came back" }
+
+          Invoke-RestMethod -Method Post "$base/api/build?take=$($stopped.take)&token=$tok" | Out-Null
+          for ($i = 0; $i -lt 180; $i++) {
+            Start-Sleep -Seconds 1
+            $st = Invoke-RestMethod "$base/api/status?token=$tok"
+            if (-not $st.building) { break }
+          }
+          if ($st.error) { throw "build failed: $($st.error)" }
+
+          $out = Join-Path (Join-Path "takes" $stopped.take) "out"
+          foreach ($f in @("clip.mp4", "guide.html", "demo.html", "steps.json")) {
+            if (-not (Test-Path (Join-Path $out $f))) { throw "missing $f" }
+          }
+          $clip = Get-Item (Join-Path $out "clip.mp4")
+          if ($clip.Length -lt 20000) { throw "clip.mp4 is only $($clip.Length) bytes" }
+          Write-Host "built: clip $($clip.Length) bytes, guide and walkthrough present"
+          Stop-Process -Id $p.Id -Force
+
       - name: keep the evidence
         if: always()
         uses: actions/upload-artifact@v4

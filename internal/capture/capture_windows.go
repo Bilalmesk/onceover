@@ -9,10 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"syscall"
-	"time"
 	"unsafe"
-
-	"github.com/Bilalmesk/onceover/internal/model"
 )
 
 // Windows capture: BitBlt from the screen device context into a top-down DIB,
@@ -172,79 +169,6 @@ func (g *screenGrabber) Close() {
 	procDeleteObject.Call(uintptr(g.hBitmap))
 	procDeleteDC.Call(uintptr(g.hdcMem))
 	procReleaseDC.Call(0, uintptr(g.hdcScreen))
-}
-
-// RecordGD captures the desktop for the requested time and encodes source.mp4.
-// It needs ffmpeg on PATH or next to the executable.
-func RecordGD(o GDOptions) (*model.Take, error) {
-	if o.FPS == 0 {
-		o.FPS = 24
-	}
-	g, err := openGrabber(o.Region)
-	if err != nil {
-		return nil, err
-	}
-	defer g.Close()
-	w, h := g.Size()
-
-	take := &model.Take{
-		Name: o.Name, Width: w, Height: h, FPS: o.FPS,
-		Start: model.Now(), OS: "windows", Source: "gdi-bitblt",
-	}
-	if err := writeTake(o.Dir, take); err != nil {
-		return nil, err
-	}
-
-	rawPath := filepath.Join(o.Dir, "frames.raw")
-	raw, err := os.Create(rawPath)
-	if err != nil {
-		return nil, err
-	}
-	start := time.Now()
-	dur := time.Duration(o.Seconds * float64(time.Second))
-	frames := 0
-	for {
-		elapsed := time.Since(start)
-		if elapsed > dur {
-			break
-		}
-		want := int(elapsed.Seconds()*float64(o.FPS)) + 1
-		for frames < want {
-			frame, err := g.Grab()
-			if err != nil {
-				raw.Close()
-				return nil, err
-			}
-			if _, err := raw.Write(frame); err != nil {
-				raw.Close()
-				return nil, err
-			}
-			frames++
-		}
-		next := start.Add(time.Duration(float64(frames) / float64(o.FPS) * float64(time.Second)))
-		if d := time.Until(next); d > time.Millisecond {
-			time.Sleep(d - time.Millisecond)
-		} else {
-			time.Sleep(time.Millisecond)
-		}
-	}
-	if err := raw.Close(); err != nil {
-		return nil, err
-	}
-	if frames == 0 {
-		return nil, errors.New("captured no frames")
-	}
-
-	if err := encodeRaw(rawPath, filepath.Join(o.Dir, "source.mp4"), w, h, o.FPS); err != nil {
-		return nil, err
-	}
-	_ = os.Remove(rawPath)
-
-	take.DurationM = int64(float64(frames) / float64(o.FPS) * 1000)
-	if err := writeTake(o.Dir, take); err != nil {
-		return nil, err
-	}
-	return take, nil
 }
 
 // encodeRaw turns the captured BGRA frames into source.mp4.

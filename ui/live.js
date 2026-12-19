@@ -6,12 +6,16 @@
   if (!token) return; // opened as a file: the static demo stands
 
   const $ = (s) => document.querySelector(s);
-  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
 
-  async function get(path) {
-    const r = await fetch(path + (path.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(token));
-    if (!r.ok) throw new Error(path + ': ' + r.status);
-    return r.json();
+  async function call(path, method) {
+    const r = await fetch(path + (path.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(token),
+      {method: method || 'GET'});
+    const text = await r.text();
+    let body = null;
+    try { body = text ? JSON.parse(text) : null; } catch (_) { body = {error: text}; }
+    if (!r.ok) throw new Error((body && (body.error || body.message)) || (path + ': ' + r.status));
+    return body;
   }
 
   function setText(key, text) {
@@ -38,44 +42,109 @@
     }
   }
 
-  function renderTake(list, detail) {
-    const take = list[0];
-    const t = detail.take;
+  function renderTake(take, detail) {
     setText('takeTitle', take.name);
     const secs = (take.seconds || 0).toFixed(1);
     setText('takeMeta', `${take.steps} steps · ${secs} s capture · ${take.width}×${take.height}`);
     chips(take);
 
-    const steps = detail.steps || [];
-    const list_el = $('.steps');
-    if (list_el && steps.length) {
-      list_el.innerHTML = steps.map((s) => `
+    const steps = (detail && detail.steps) || [];
+    const list = $('.steps');
+    if (list && steps.length) {
+      list.innerHTML = steps.map((s) => `
         <li><span class="n">${s.n}</span><div><span>${esc(s.title)}</span>${
           s.detail ? `<small>${esc(s.detail)}</small>` : ''}</div></li>`).join('');
     }
-
-    // The thumbnail is the first step's screenshot when there is one.
-    if (steps.length) {
-      const img = $('.thumb img');
-      if (img) img.src = '/out/' + encodeURIComponent(take.name) + '/guide/' + steps[0].image + '?token=' + encodeURIComponent(token);
+    const img = $('.thumb img');
+    if (img && steps.length) {
+      img.src = '/out/' + encodeURIComponent(take.name) + '/guide/' + steps[0].image + '?token=' + encodeURIComponent(token);
+    } else if (img) {
+      img.removeAttribute('src');
     }
-    // A take that exists is not the same as a take that is finished.
     const badge = $('.badge');
     if (badge) badge.textContent = take.clip && take.guide && take.demo ? 'ready' : 'incomplete';
   }
 
-  (async () => {
+  async function refresh() {
+    const {takes} = await call('/api/takes');
+    if (!takes || !takes.length) {
+      setText('takeTitle', 'No takes yet');
+      setText('takeMeta', 'Record one to get the clip, the guide and the walkthrough.');
+      return null;
+    }
+    // The newest take is the one the person just made. The engine sorts by
+    // time already; this keeps it honest if that ever changes.
+    const newest = takes.slice().sort((a, b) => (b.modified || 0) - (a.modified || 0))[0];
+    const detail = await call('/api/take/' + encodeURIComponent(newest.name));
+    renderTake(newest, detail);
+    return newest;
+  }
+
+  // ---- recording -------------------------------------------------------
+  const rec = $('.rec');
+  let timer = null;
+
+  function setRecording(on, seconds) {
+    if (!rec) return;
+    const label = rec.querySelector('[data-s="record"]');
+    if (on) {
+      rec.style.background = '#dc2626';
+      if (label) label.textContent = 'Stop ' + (seconds || 0) + 's';
+    } else {
+      rec.style.background = '';
+      if (label) label.textContent = 'Record';
+    }
+  }
+
+  async function pollWhileRecording() {
     try {
-      const {takes} = await get('/api/takes');
-      if (!takes || !takes.length) {
-        setText('takeTitle', 'No takes yet');
-        setText('takeMeta', 'Record one to get the clip, the guide and the walkthrough.');
+      const s = await call('/api/status');
+      if (s.recording) {
+        setRecording(true, Math.round(s.seconds || 0));
         return;
       }
-      const detail = await get('/api/take/' + encodeURIComponent(takes[0].name));
-      renderTake(takes, detail);
+      setRecording(false);
+      clearInterval(timer);
+      timer = null;
     } catch (e) {
-      console.warn('engine not reachable:', e.message);
+      console.warn(e.message);
     }
-  })();
+  }
+
+  if (rec) {
+    rec.onclick = async () => {
+      try {
+        const s = await call('/api/status');
+        if (s.recording) {
+          setText('takeMeta', 'finishing the recording');
+          const stopped = await call('/api/session/stop', 'POST');
+          setRecording(false);
+          clearInterval(timer);
+          timer = null;
+          setText('takeMeta', 'building the clip, the guide and the walkthrough');
+          await call('/api/build?take=' + encodeURIComponent(stopped.take), 'POST');
+          // Building runs in the engine; wait for it to say it is done.
+          for (let i = 0; i < 240; i++) {
+            await new Promise((r) => setTimeout(r, 1000));
+            const st = await call('/api/status');
+            if (!st.building) {
+              if (st.error) { setText('takeMeta', st.error); break; }
+              await refresh();
+              break;
+            }
+          }
+          return;
+        }
+        await call('/api/session/start', 'POST');
+        setRecording(true, 0);
+        timer = setInterval(pollWhileRecording, 1000);
+      } catch (e) {
+        setText('takeMeta', e.message);
+        setRecording(false);
+        if (timer) { clearInterval(timer); timer = null; }
+      }
+    };
+  }
+
+  refresh().catch((e) => console.warn('engine not reachable:', e.message));
 })();
