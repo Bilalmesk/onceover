@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"runtime"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -44,8 +45,10 @@ var (
 	procCoInitializeEx = ole32.NewProc("CoInitializeEx")
 	procCoUninitialize = ole32.NewProc("CoUninitialize")
 
-	procLoadLibrary = kernel32.NewProc("LoadLibraryW")
-	procGetProcAddr = kernel32.NewProc("GetProcAddress")
+	procLoadLibrary   = kernel32.NewProc("LoadLibraryW")
+	procGetProcAddr   = kernel32.NewProc("GetProcAddress")
+	procPostMessage   = user32.NewProc("PostMessageW")
+	procGetModuleName = kernel32.NewProc("GetModuleFileNameW")
 )
 
 // WebView2 vtable slots, counted from the interface's first method after the
@@ -75,6 +78,10 @@ const (
 	// Handlers
 	handlerInvoke = 3
 )
+
+// wmAppInit is where WebView2 is created: after the message loop is running,
+// so nothing that waits on the loop can deadlock the loop itself.
+const wmAppInit = 0x8000 + 1
 
 // Options describe the window.
 type Options struct {
@@ -115,13 +122,14 @@ type msgStruct struct {
 }
 
 var (
-	hwnd       uintptr
-	readyOnce  bool
-	readyCh    chan<- error
-	onCloseFn  func()
-	controller *comPtr
-	webview    *comPtr
-	className  = "OnceoverWindow"
+	hwnd        uintptr
+	readyOnce   bool
+	readyCh     chan<- error
+	onCloseFn   func()
+	controller  *comPtr
+	webview     *comPtr
+	className   = "OnceoverWindow"
+	currentOpts Options
 )
 
 // comPtr is a COM interface pointer with a vtable we can index.
@@ -267,11 +275,12 @@ func Run(o Options) error {
 	procShowWindow.Call(hwnd, 1 /* SW_SHOWNORMAL */)
 	procUpdateWindow.Call(hwnd)
 
-	// WebView2 comes up asynchronously; the message loop is already running by
-	// the time its handlers fire.
-	// Same thread as CoInitializeEx: the environment is created in this
-	// apartment and completes asynchronously through the message loop below.
-	startWebView(o)
+	// WebView2 is created from a message, not from here: the loop has to be
+	// pumping before anything can wait on it, and a first run that waited 45
+	// seconds for an initialisation that never arrived is exactly the failure
+	// this avoids.
+	currentOpts = o
+	procPostMessage.Call(hwnd, wmAppInit, 0, 0)
 
 	var m msgStruct
 	for {
@@ -287,6 +296,9 @@ func Run(o Options) error {
 
 func wndProc(h uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 	switch msg {
+	case wmAppInit:
+		startWebView(currentOpts)
+		return 0
 	case 0x0005: // WM_SIZE
 		if controller != nil {
 			resize()
@@ -318,15 +330,35 @@ func resize() {
 // ---------------------------------------------------------------- WebView2
 
 func startWebView(o Options) {
+	// Every step prints, because a window that never appears has to say where
+	// it stopped rather than leaving a timeout to be interpreted.
+	fmt.Println("window: creating the WebView2 environment")
+
 	loader := syscall.NewLazyDLL("WebView2Loader.dll")
 	if err := loader.Load(); err != nil {
 		signalReady(fmt.Errorf("WebView2Loader.dll not found next to the app: %w", err))
 		return
 	}
+	if path := modulePath(loader.Handle()); path != "" {
+		fmt.Println("window: loader " + path)
+	}
 	createEnv := loader.NewProc("CreateCoreWebView2EnvironmentWithOptions")
 	if err := createEnv.Find(); err != nil {
 		signalReady(fmt.Errorf("CreateCoreWebView2EnvironmentWithOptions missing: %w", err))
 		return
+	}
+
+	// Ask the loader whether a runtime is installed at all, so "no runtime"
+	// reads as "no runtime" instead of as a mystery timeout.
+	if verProc := loader.NewProc("GetAvailableCoreWebView2BrowserVersionString"); verProc.Find() == nil {
+		var ver *uint16
+		if hr, _, _ := verProc.Call(0, uintptr(unsafe.Pointer(&ver))); int32(hr) >= 0 && ver != nil {
+			fmt.Println("window: runtime " + utf16String(ver))
+		} else {
+			fmt.Printf("window: runtime missing (0x%x)\n", uint32(hr))
+			signalReady(fmt.Errorf("no WebView2 runtime installed on this machine (0x%x): install the Evergreen WebView2 Runtime", uint32(hr)))
+			return
+		}
 	}
 
 	var userData *uint16
@@ -335,12 +367,14 @@ func startWebView(o Options) {
 	}
 
 	envHandler := newHandler(func(hr int32, env unsafe.Pointer) {
+		fmt.Printf("window: environment callback hr=0x%x\n", uint32(hr))
 		if hr < 0 || env == nil {
 			signalReady(fmt.Errorf("WebView2 environment failed: 0x%x (is the WebView2 runtime installed?)", uint32(hr)))
 			return
 		}
 		e := &comPtr{p: env}
 		ctlHandler := newHandler(func(hr int32, ctl unsafe.Pointer) {
+			fmt.Printf("window: controller callback hr=0x%x\n", uint32(hr))
 			if hr < 0 || ctl == nil {
 				signalReady(fmt.Errorf("WebView2 controller failed: 0x%x", uint32(hr)))
 				return
@@ -372,6 +406,7 @@ func startWebView(o Options) {
 				signalReady(fmt.Errorf("Navigate failed: 0x%x", uint32(r)))
 				return
 			}
+			fmt.Println("window: navigated to " + o.URL)
 			procSetWindowText.Call(hwnd, uintptr(unsafe.Pointer(utf16(o.Title))))
 			signalReady(nil)
 		})
@@ -382,6 +417,18 @@ func startWebView(o Options) {
 	// CreateCoreWebView2EnvironmentWithOptions(browserExecutableFolder,
 	// userDataFolder, environmentOptions, handler)
 	r, _, err := createEnv.Call(0, uintptr(unsafe.Pointer(userData)), 0, uintptr(envHandler.ptr()))
+	fmt.Printf("window: CreateCoreWebView2EnvironmentWithOptions returned 0x%x\n", uint32(r))
+	if int32(r) >= 0 {
+		// S_OK only means the request was accepted. If the completion handler
+		// never runs, that is a different fault from a bad return code and the
+		// log has to be able to tell them apart.
+		go func() {
+			time.Sleep(15 * time.Second)
+			if !readyOnce {
+				fmt.Println("window: the environment completion handler never fired")
+			}
+		}()
+	}
 	if int32(r) < 0 {
 		signalReady(fmt.Errorf("CreateCoreWebView2EnvironmentWithOptions: 0x%x (%v)", uint32(r), err))
 	}
@@ -393,6 +440,35 @@ func signalReady(err error) {
 	}
 	readyOnce = true
 	readyCh <- err
+}
+
+// modulePath reports where a loaded DLL actually came from, which is the first
+// thing to check when a loader is found at build time and not at run time.
+func modulePath(h uintptr) string {
+	if h == 0 {
+		return ""
+	}
+	buf := make([]uint16, 1024)
+	n, _, _ := procGetModuleName.Call(h, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	if n == 0 {
+		return ""
+	}
+	return syscall.UTF16ToString(buf[:n])
+}
+
+func utf16String(p *uint16) string {
+	if p == nil {
+		return ""
+	}
+	var out []uint16
+	for i := 0; i < 512; i++ {
+		c := *(*uint16)(unsafe.Add(unsafe.Pointer(p), uintptr(i)*2))
+		if c == 0 {
+			break
+		}
+		out = append(out, c)
+	}
+	return syscall.UTF16ToString(out)
 }
 
 func utf16(s string) *uint16 {
