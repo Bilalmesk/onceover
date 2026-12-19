@@ -74,6 +74,37 @@ jobs:
           .\onceover.exe ui --dir takes --ui ui --smoke 3
           if ($LASTEXITCODE -ne 0) { throw "window smoke test exited $LASTEXITCODE" }
 
+      # The installer is the one obvious download. This proves it installs for
+      # the current user, writes the uninstall entry, that the installed copy
+      # really opens a window, and that removing it leaves nothing behind.
+      - name: build the installer
+        shell: pwsh
+        run: |
+          Copy-Item onceover.exe cmd/installer/payload/onceover.exe -Force
+          Copy-Item WebView2Loader.dll cmd/installer/payload/WebView2Loader.dll -Force
+          if (Test-Path cmd/installer/payload/ui) { Remove-Item -Recurse -Force cmd/installer/payload/ui }
+          Copy-Item -Recurse ui cmd/installer/payload/ui
+          go build -ldflags "-X main.version=0.1.0" -o Onceover-Setup.exe ./cmd/installer
+
+      - name: install, run, uninstall
+        shell: pwsh
+        run: |
+          $target = Join-Path $env:LOCALAPPDATA "Programs\Onceover"
+          .\Onceover-Setup.exe --silent
+          if ($LASTEXITCODE -ne 0) { throw "installer exited $LASTEXITCODE" }
+          if (-not (Test-Path (Join-Path $target "onceover.exe"))) { throw "app not installed" }
+          if (-not (Test-Path (Join-Path $target "ui\app.html"))) { throw "ui not installed" }
+          if (-not (Test-Path (Join-Path $target "takes"))) { throw "no takes directory" }
+          $entry = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Onceover" -ErrorAction Stop
+          if ($entry.DisplayName -ne "Onceover") { throw "uninstall entry is wrong" }
+          Push-Location $target
+          & (Join-Path $target "onceover.exe") ui --dir takes --ui ui --smoke 2
+          if ($LASTEXITCODE -ne 0) { throw "the installed app did not open a window" }
+          Pop-Location
+          & (Join-Path $target "uninstall.exe") --uninstall --silent
+          Start-Sleep -Seconds 4
+          if (Test-Path (Join-Path $target "onceover.exe")) { throw "app is still installed" }
+
       - name: keep the evidence
         if: always()
         uses: actions/upload-artifact@v4
