@@ -43,6 +43,8 @@ func main() {
 	silent := flag.Bool("silent", false, "install without any window")
 	uninstall := flag.Bool("uninstall", false, "remove Onceover")
 	dir := flag.String("dir", "", "install directory (default: %LOCALAPPDATA%\\Programs\\Onceover)")
+	desktopIcon := flag.Bool("desktop-icon", true, "put a shortcut on the desktop")
+	launchNow := flag.Bool("launch", false, "start Onceover when the install finishes")
 	flag.Parse()
 
 	target := *dir
@@ -65,9 +67,14 @@ func main() {
 		return
 	}
 
-	if err := install(target); err != nil {
+	if err := install(target, *desktopIcon); err != nil {
 		fail(*silent, "Could not install "+appName, err)
 		return
+	}
+	if *launchNow {
+		if err := exec.Command(filepath.Join(target, exeName)).Start(); err != nil {
+			fmt.Println("warning: could not start the app:", err)
+		}
 	}
 	if !*silent {
 		info("Installed", appName+" is installed.\n\nStart it from the Start menu.")
@@ -77,7 +84,7 @@ func main() {
 // install writes the payload, the uninstaller, the shortcut and the registry
 // entry. It is safe to run over an existing install: files are replaced in
 // place, which is how an update works.
-func install(target string) error {
+func install(target string, desktopIcon bool) error {
 	if err := os.MkdirAll(target, 0o755); err != nil {
 		return err
 	}
@@ -100,6 +107,11 @@ func install(target string) error {
 	if err := shortcut(target); err != nil {
 		// A missing shortcut is not a failed install.
 		fmt.Println("warning: shortcut:", err)
+	}
+	if desktopIcon {
+		if err := desktopShortcut(target); err != nil {
+			fmt.Println("warning: desktop shortcut:", err)
+		}
 	}
 	return writeUninstallEntry(target)
 }
@@ -172,9 +184,35 @@ func shortcut(target string) error {
 	return exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", script).Run()
 }
 
+// desktopShortcut is the same shortcut, on the desktop.
+func desktopShortcut(target string) error {
+	desk := os.Getenv("USERPROFILE")
+	if desk == "" {
+		return fmt.Errorf("no user profile directory")
+	}
+	dir := filepath.Join(desk, "Desktop")
+	if _, err := os.Stat(dir); err != nil {
+		// OneDrive moves the desktop on some machines.
+		if alt := os.Getenv("OneDrive"); alt != "" {
+			dir = filepath.Join(alt, "Desktop")
+		}
+	}
+	lnk := filepath.Join(dir, appName+".lnk")
+	script := fmt.Sprintf(
+		`$s=(New-Object -ComObject WScript.Shell).CreateShortcut('%s');$s.TargetPath='%s';$s.WorkingDirectory='%s';$s.Description='%s';$s.Save()`,
+		lnk, filepath.Join(target, exeName), target, appName)
+	return exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", script).Run()
+}
+
 func removeShortcut() {
 	if dir := startMenu(); dir != "" {
 		_ = os.Remove(filepath.Join(dir, appName+".lnk"))
+	}
+	if home := os.Getenv("USERPROFILE"); home != "" {
+		_ = os.Remove(filepath.Join(home, "Desktop", appName+".lnk"))
+	}
+	if od := os.Getenv("OneDrive"); od != "" {
+		_ = os.Remove(filepath.Join(od, "Desktop", appName+".lnk"))
 	}
 }
 

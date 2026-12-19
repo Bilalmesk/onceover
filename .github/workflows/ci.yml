@@ -95,6 +95,10 @@ jobs:
           if (-not (Test-Path (Join-Path $target "onceover.exe"))) { throw "app not installed" }
           if (-not (Test-Path (Join-Path $target "ui\app.html"))) { throw "ui not installed" }
           if (-not (Test-Path (Join-Path $target "takes"))) { throw "no takes directory" }
+          $lnk = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Onceover.lnk"
+          if (-not (Test-Path $lnk)) { throw "no Start menu shortcut" }
+          $desk = Join-Path $env:USERPROFILE "Desktop\Onceover.lnk"
+          if (-not (Test-Path $desk)) { throw "no desktop shortcut" }
           $entry = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Onceover" -ErrorAction Stop
           if ($entry.DisplayName -ne "Onceover") { throw "uninstall entry is wrong" }
           Push-Location $target
@@ -104,6 +108,8 @@ jobs:
           & (Join-Path $target "uninstall.exe") --uninstall --silent
           Start-Sleep -Seconds 4
           if (Test-Path (Join-Path $target "onceover.exe")) { throw "app is still installed" }
+          if (Test-Path $lnk) { throw "Start menu shortcut survived the uninstall" }
+          if (Test-Path $desk) { throw "desktop shortcut survived the uninstall" }
 
       - name: keep the evidence
         if: always()
