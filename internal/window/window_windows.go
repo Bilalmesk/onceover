@@ -137,6 +137,7 @@ var (
 	controller  *comPtr
 	webview     *comPtr
 	className   = "OnceoverWindow"
+	stage       = "starting"
 	currentOpts Options
 	pendingEnv  *comPtr
 	uiThreadID  uint32
@@ -277,7 +278,8 @@ func Run(o Options) error {
 	// The frame is sized so the client area is what was asked for.
 	r := rect{0, 0, int32(o.Width), int32(o.Height)}
 	procAdjustWindow.Call(uintptr(unsafe.Pointer(&r)), 0x00CF0000 /* WS_OVERLAPPEDWINDOW */, 0)
-	hwnd, _, err := procCreateWindowEx.Call(
+	var err error
+	hwnd, _, err = procCreateWindowEx.Call(
 		0, uintptr(unsafe.Pointer(cls)), uintptr(unsafe.Pointer(title)),
 		0x00CF0000 /* WS_OVERLAPPEDWINDOW */, 0x80000000, 0x80000000,
 		uintptr(r.Right-r.Left), uintptr(r.Bottom-r.Top),
@@ -347,7 +349,7 @@ func resize() {
 // ---------------------------------------------------------------- WebView2
 
 func startWebView(o Options) {
-	fmt.Println("window: creating the WebView2 environment")
+	setStage("creating the WebView2 environment")
 
 	loader := syscall.NewLazyDLL("WebView2Loader.dll")
 	if err := loader.Load(); err != nil {
@@ -392,7 +394,11 @@ func startWebView(o Options) {
 		// from here: this callback may be running on a thread that does not
 		// pump, and a completion posted to such a thread never arrives.
 		pendingEnv = &comPtr{p: env}
-		procPostMessage.Call(hwnd, wmAppMakeController, 0, 0)
+		setStage("environment created")
+		if ok, _, err := procPostMessage.Call(hwnd, wmAppMakeController, 0, 0); ok == 0 {
+			signalReady(fmt.Errorf("could not ask the window to create the controller (hwnd %d): %v", hwnd, err))
+			return
+		}
 	})
 
 	r, _, err := createEnv.Call(0, uintptr(unsafe.Pointer(userData)), 0, uintptr(envHandler.ptr()))
@@ -401,11 +407,12 @@ func startWebView(o Options) {
 		signalReady(fmt.Errorf("CreateCoreWebView2EnvironmentWithOptions: 0x%x (%v)", uint32(r), err))
 		return
 	}
-	go watchdog(20*time.Second, "no environment callback")
+	go watchdog(20 * time.Second)
 }
 
 // makeController runs on the window's thread, inside its message loop.
 func makeController() {
+	setStage("creating the controller")
 	if pendingEnv == nil {
 		signalReady(errors.New("controller asked for with no environment"))
 		return
@@ -444,26 +451,38 @@ func makeController() {
 			signalReady(fmt.Errorf("Navigate failed: 0x%x", uint32(r)))
 			return
 		}
-		fmt.Println("window: navigated to " + currentOpts.URL)
+		setStage("navigated to " + currentOpts.URL)
 		signalReady(nil)
 	})
 
+	if hwnd == 0 {
+		signalReady(errors.New("no window handle to parent the controller to"))
+		return
+	}
 	r := pendingEnv.call(envCreateController, hwnd, uintptr(ctlHandler.ptr()))
-	fmt.Printf("window: CreateCoreWebView2Controller returned 0x%x\n", uint32(r))
+	fmt.Printf("window: CreateCoreWebView2Controller returned 0x%x (hwnd %d, thread %d)\n", uint32(r), hwnd, uiThreadID)
 	if r < 0 {
 		signalReady(fmt.Errorf("CreateCoreWebView2Controller: 0x%x", uint32(r)))
 		return
 	}
-	go watchdog(25*time.Second, "no controller callback")
+	go watchdog(25 * time.Second)
 }
 
 // watchdog names the fault that has no error code: a request that was accepted
-// and whose completion never came back.
-func watchdog(d time.Duration, what string) {
+// and whose completion never came back. It prints the stage the window actually
+// reached, so the message cannot describe the wrong step.
+func watchdog(d time.Duration) {
 	time.Sleep(d)
 	if !readyOnce {
-		fmt.Println("window: " + what)
+		fmt.Printf("window: still waiting after %s, stuck at: %s\n", d, stage)
 	}
+}
+
+// setStage records how far the window got, so a watchdog can name the step
+// that stopped rather than the step it was written next to.
+func setStage(s string) {
+	stage = s
+	fmt.Println("window: " + s)
 }
 
 func signalReady(err error) {
