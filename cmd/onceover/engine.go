@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -141,10 +142,12 @@ func (e *engine) routes(mux *http.ServeMux) {
 		e.mu.Unlock()
 
 		go func() {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
 			finished := make(chan error, 1)
 			go func() {
 				_, err := buildTake(filepath.Join(e.root, name), buildOptions{
-					Title: "How to " + name, Quiet: true,
+					Title: "How to " + name, Quiet: true, Ctx: ctx,
 					Progress: func(stage string, done, total int) {
 						e.mu.Lock()
 						e.stage, e.done, e.total = stage, done, total
@@ -171,6 +174,7 @@ func (e *engine) routes(mux *http.ServeMux) {
 				}
 				e.mu.Unlock()
 			case <-time.After(10 * time.Minute):
+				cancel()
 				// A build that never finishes is worse than one that fails: the
 				// person watching cannot tell whether to wait.
 				e.mu.Lock()

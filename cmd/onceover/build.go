@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/Bilalmesk/onceover/internal/camera"
@@ -24,6 +25,9 @@ type buildOptions struct {
 	// Progress reports the stage and, for the clip, how many frames are done.
 	// A build that cannot say where it is looks exactly like one that died.
 	Progress func(stage string, done, total int)
+	// Ctx stops the build when it is cancelled, so a build that has been
+	// reported as timed out does not keep working behind the next one.
+	Ctx context.Context
 }
 
 func (o *buildOptions) report(stage string, done, total int) {
@@ -61,8 +65,9 @@ func buildTake(dir string, o buildOptions) (int, error) {
 
 	if o.Only == "" || o.Only == "clip" {
 		o.report("rendering the clip", 0, 0)
-		ro := render.Options{Out: p.Out("clip.mp4"), Fast: o.Fast,
-			OnFrame: func(done, total int) { o.report("rendering the clip", done, total) }}
+		ro := render.Options{Out: p.Out("clip.mp4"), Fast: o.Fast, Ctx: o.Ctx,
+			OnFrame: func(done, total int) { o.report("rendering the clip", done, total) },
+			OnStage: func(stage string) { o.report(stage, 0, 0) }}
 		if p.Take.Width >= 1900 {
 			ro.W, ro.H = 1920, 1080
 		}
@@ -99,5 +104,6 @@ func buildTake(dir string, o buildOptions) (int, error) {
 			return 0, fmt.Errorf("demo html: %w", err)
 		}
 	}
+	o.report("finished", 0, 0)
 	return len(steps), nil
 }

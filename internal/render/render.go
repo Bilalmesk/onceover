@@ -6,6 +6,7 @@ package render
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"image"
@@ -16,6 +17,7 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"time"
 
 	xdraw "golang.org/x/image/draw"
 	"golang.org/x/image/vector"
@@ -40,6 +42,12 @@ type Options struct {
 	// OnFrame, when set, is called as frames are written, so a caller can say
 	// how far along a render is instead of showing a spinner.
 	OnFrame func(done, total int)
+	// OnStage names what the render is doing, including the teardown, because
+	// "after the last frame" is a stage of its own and a hang there looks like
+	// a hang anywhere.
+	OnStage func(stage string)
+	// Ctx, when set, stops the render between frames.
+	Ctx context.Context
 }
 
 // Defaults fills in a good look.
@@ -157,6 +165,15 @@ func Clip(p *project.Project, cam *camera.Cam, tl *timeline.Map, spans []redact.
 	totalFrames := int(math.Ceil(tl.Total / (1000 / float64(opt.FPS))))
 
 	for i := 0; i < totalFrames; i++ {
+		if opt.Ctx != nil {
+			select {
+			case <-opt.Ctx.Done():
+				encIn.Close()
+				_ = dec.Process.Kill()
+				return st, opt.Ctx.Err()
+			default:
+			}
+		}
 		tOut := float64(i) * 1000 / float64(opt.FPS)
 		tSrc := tl.Src(tOut)
 		for frameEnd <= tSrc || !haveFrame {
@@ -245,15 +262,35 @@ func Clip(p *project.Project, cam *camera.Cam, tl *timeline.Map, spans []redact.
 		}
 	}
 
+	// The decoder is stopped first: it has nothing left to give and holding it
+	// open while waiting on the encoder is how a finished render hangs.
+	_ = dec.Process.Kill()
+	_ = dec.Wait()
+
+	if opt.OnStage != nil {
+		opt.OnStage("finishing the clip")
+	}
 	if err := w.Flush(); err != nil {
 		return st, err
 	}
-	encIn.Close()
-	if err := enc.Wait(); err != nil {
-		return st, fmt.Errorf("encode: %w (%s)", err, encErr.String())
+	if err := encIn.Close(); err != nil {
+		return st, err
 	}
-	_ = dec.Process.Kill()
-	_ = dec.Wait()
+
+	// ffmpeg should exit as soon as its input closes. If it does not, say so
+	// instead of waiting forever.
+	done := make(chan error, 1)
+	go func() { done <- enc.Wait() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			return st, fmt.Errorf("encode: %w (%s)", err, encErr.String())
+		}
+	case <-time.After(90 * time.Second):
+		_ = enc.Process.Kill()
+		<-done
+		return st, fmt.Errorf("ffmpeg did not finish the clip within 90s of the last frame (%s)", encErr.String())
+	}
 	st.Seconds = float64(st.Frames) / float64(opt.FPS)
 	st.CutMs = tl.Cut
 	st.SourceSec = tl.Duration / 1000
