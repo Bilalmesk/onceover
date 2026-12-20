@@ -27,6 +27,11 @@ func TestAWithheldRunWithoutAFieldHidesTheWholeFrameFromItsStart(t *testing.T) {
 	if spans[0].Start != 2000 {
 		t.Fatalf("the span starts at %.0f, wanted the run's first keystroke at 2000", spans[0].Start)
 	}
+	// And it ends: a whole-frame blur that never stops hides the rest of the
+	// video, which is a different way of losing the take.
+	if spans[0].End <= 5000 || spans[0].End > 7000 {
+		t.Fatalf("the whole-frame span ends at %.0f, wanted just after the run at 5000", spans[0].End)
+	}
 }
 
 // A run with a field blurs that field and nothing else.

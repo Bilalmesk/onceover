@@ -45,7 +45,15 @@ func Spans(evs []model.Event) []Span {
 		if e.Start != 0 && e.Start < start {
 			start = e.Start
 		}
-		out = append(out, Span{Start: float64(start), End: 0, Rect: r, Whole: whole})
+		end := float64(0)
+		if whole {
+			// A whole-frame blur runs for the moment of the typing and a beat
+			// after it, not to the end of the take: the field is unknown, so
+			// there is nothing to keep blurred afterwards, and hiding the rest
+			// of the video would trade a leak for a clip nobody can watch.
+			end = float64(e.T) + 1500
+		}
+		out = append(out, Span{Start: float64(start), End: end, Rect: r, Whole: whole})
 	}
 	return out
 }
