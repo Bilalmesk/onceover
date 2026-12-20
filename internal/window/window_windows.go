@@ -62,6 +62,7 @@ var (
 	procGetCursorPos       = user32.NewProc("GetCursorPos")
 	procSetWindowPos       = user32.NewProc("SetWindowPos")
 	procGetParent          = user32.NewProc("GetParent")
+	procScreenToClient     = user32.NewProc("ScreenToClient")
 	procEnumWindows        = user32.NewProc("EnumWindows")
 	procIsWindowVisible    = user32.NewProc("IsWindowVisible")
 	procOpenProcess        = kernel32.NewProc("OpenProcess")
@@ -1195,4 +1196,40 @@ func MoveTo(x, y, w, h int) bool {
 	}
 	r, _, _ := procSetWindowPos.Call(hwnd, 0, uintptr(x), uintptr(y), uintptr(w), uintptr(h), 0x0004) // SWP_NOZORDER
 	return r != 0
+}
+
+// PostClick sends the three mouse messages a click produces to one window, with
+// the point in that window's own client coordinates. It is the path a renderer
+// handles; unlike SendInput it does not depend on the window being in front.
+func PostClick(h uintptr, screenX, screenY int) error {
+	if h == 0 {
+		return errors.New("no window to click")
+	}
+	var pt struct{ X, Y int32 }
+	pt.X, pt.Y = int32(screenX), int32(screenY)
+	if r, _, _ := procScreenToClient.Call(h, uintptr(unsafe.Pointer(&pt))); r == 0 {
+		return fmt.Errorf("could not convert %d,%d into the window's own coordinates", screenX, screenY)
+	}
+	fmt.Printf("window: the point is %d,%d in the target window's client area\n", pt.X, pt.Y)
+	const (
+		wmMouseMove   = 0x0200
+		wmLButtonDown = 0x0201
+		wmLButtonUp   = 0x0202
+		mkLButton     = 0x0001
+	)
+	lparam := uintptr(uint64(uint16(pt.X)) | uint64(uint16(pt.Y))<<16)
+	for _, m := range []struct {
+		msg  uintptr
+		wpar uintptr
+	}{
+		{wmMouseMove, 0},
+		{wmLButtonDown, mkLButton},
+		{wmLButtonUp, 0},
+	} {
+		if r, _, err := procPostMessage.Call(h, m.msg, m.wpar, lparam); r == 0 {
+			return fmt.Errorf("PostMessage 0x%x to 0x%x failed: %v", m.msg, h, err)
+		}
+		time.Sleep(60 * time.Millisecond)
+	}
+	return nil
 }

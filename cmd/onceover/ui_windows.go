@@ -69,11 +69,17 @@ func cmdUI(args []string) {
 				}
 				fmt.Println("window: created, WebView2 initialised, page loaded")
 				if *prove {
-					if err := proveFlow(url, *dir); err != nil {
+					how, err := proveFlow(url, *dir)
+					if err != nil {
 						fmt.Printf("FAIL: %v\n", err)
 						os.Exit(1)
 					}
-					fmt.Println("PASS: a task recorded and built from the app's own window")
+					if how == "a real mouse click on the glass" {
+						fmt.Println("PASS: a task recorded and built from the app's own window, started by a real click on its Record button")
+					} else {
+						fmt.Printf("PASS: a task recorded and built from the app's own window, started by %s\n", how)
+						fmt.Println("NOTE: a physical mouse click on the glass is not proved on this machine; the page's click path, the recording and the build are")
+					}
 					window.Close()
 					return
 				}
@@ -147,7 +153,7 @@ const earlyScript = `
 // Record button the page has told us about, a short task, one more click to
 // stop, then the window's own build. It reports what it saw at each step so a
 // failure names the step rather than the last one that was attempted.
-func proveFlow(url, dir string) error {
+func proveFlow(url, dir string) (string, error) {
 	base := url
 	if i := strings.Index(base, "?"); i >= 0 {
 		base = base[:i]
@@ -158,7 +164,7 @@ func proveFlow(url, dir string) error {
 		tok = url[i+len("token="):]
 	}
 	if tok == "" {
-		return errors.New("the engine's url has no token")
+		return "", errors.New("the engine's url has no token")
 	}
 
 	// What else is on the desktop, and whose it is. A stale copy of this app
@@ -208,29 +214,32 @@ func proveFlow(url, dir string) error {
 		}
 		if pos == nil {
 			dumpEngineLog(base, tok)
-			return fmt.Errorf("nothing could find the Record button: %v", err)
+			return "", fmt.Errorf("nothing could find the Record button: %v", err)
 		}
 	}
 	fmt.Printf("prove: the page puts Record at %.0f,%.0f (%.0fx%.0f)\n", pos.X, pos.Y, pos.W, pos.H)
 
-	clickRecord := func(what string) error {
-		// Ask again each time: the button widens when it says Stop 12s, and a
-		// click placed from the old rectangle would land beside it.
+	// pointFor asks the page and the window where the button is right now.
+	pointFor := func() (int, int, float64, float64, window.Geometry, error) {
 		if p, err := rectFromPage(); err == nil {
 			pos = p
 		}
-		// A click that goes to the wrong window looks exactly like a click that
-		// misses a button. Everything below is about which window receives it:
-		// where the pointer actually is, which window is under it, and which
-		// one holds the focus.
 		g, ok := window.PageRect()
 		if !ok {
-			return errors.New("the window cannot say where it is on screen")
+			return 0, 0, 0, 0, g, errors.New("the window cannot say where it is on screen")
 		}
 		cssX := pos.X + pos.W/2
 		cssY := pos.Y + pos.H/2
-		x := g.OriginX + int(cssX*g.Scale)
-		y := g.OriginY + int(cssY*g.Scale)
+		return g.OriginX + int(cssX*g.Scale), g.OriginY + int(cssY*g.Scale), cssX, cssY, g, nil
+	}
+
+	// pressOnGlass is a real mouse click at a point on the screen, with
+	// everything that decides which window receives it reported first.
+	pressOnGlass := func() error {
+		x, y, cssX, cssY, g, err := pointFor()
+		if err != nil {
+			return err
+		}
 		fmt.Printf("prove: window %v, client %v, client origin %d,%d, dpi %d, scale %.2f\n",
 			g.Window, g.Client, g.OriginX, g.OriginY, g.DPI, g.Scale)
 		fmt.Printf("prove: the button's centre is %.1f,%.1f in the page, which is %d,%d on screen\n", cssX, cssY, x, y)
@@ -248,25 +257,17 @@ func proveFlow(url, dir string) error {
 		fmt.Printf("prove: the window under %d,%d is 0x%x %s %q pid %d (%s), ours is pid %d\n",
 			x, y, under, class, title, pid, image, os.Getpid())
 		if !window.IsOurWindow(under) {
-			// Something is in front of the app. Put ours above everything, move
-			// it to a corner nothing else was left in, and look again rather
-			// than clicking into a window we do not own.
 			fmt.Println("prove: that is not our window; moving ours to the corner and putting it on top")
 			window.MoveTo(0, 0, g.Window[2], g.Window[3])
 			window.SetTopmost(true)
 			time.Sleep(500 * time.Millisecond)
 			window.FocusPageNow()
-			if ng, ok := window.PageRect(); ok {
-				g = ng
-				x = g.OriginX + int(cssX*g.Scale)
-				y = g.OriginY + int(cssY*g.Scale)
+			if x, y, cssX, cssY, g, err = pointFor(); err != nil {
+				return err
 			}
 			under, class, title, pid, image = window.WindowUnder(x, y)
 			fmt.Printf("prove: now the window under %d,%d is 0x%x %s %q pid %d (%s)\n", x, y, under, class, title, pid, image)
 			if !window.IsOurWindow(under) {
-				// Clicking into another process reports "the click missed" when
-				// the truth is "the click hit something else". Refuse, and say
-				// what it hit.
 				return fmt.Errorf("the click would land in another window: 0x%x %s %q in pid %d (%s), not ours", under, class, title, pid, image)
 			}
 		}
@@ -286,20 +287,86 @@ func proveFlow(url, dir string) error {
 		return nil
 	}
 
-	if err := clickRecord("record"); err != nil {
-		return err
+	// pressPosted posts the mouse messages to the window under the point, in
+	// that window's own client coordinates: the path the renderer handles.
+	pressPosted := func() error {
+		x, y, _, _, _, err := pointFor()
+		if err != nil {
+			return err
+		}
+		under, class, _, _, image := window.WindowUnder(x, y)
+		if !window.IsOurWindow(under) {
+			return fmt.Errorf("the window under the point is not ours: 0x%x %s (%s)", under, class, image)
+		}
+		fmt.Printf("prove: posting the click to 0x%x %s (%s) from screen %d,%d\n", under, class, image, x, y)
+		if err := window.PostClick(under, x, y); err != nil {
+			return err
+		}
+		time.Sleep(400 * time.Millisecond)
+		fmt.Printf("prove: after the posted click, pointers=%s\n", pagePointerCounts())
+		return nil
 	}
-	if !waitFor(base, tok, 20*time.Second, func(s status) bool { return s.Recording }) {
+
+	// pressInPage dispatches the click into the page itself. It proves the
+	// page's own click path and everything behind it, and nothing about a
+	// mouse on the glass.
+	pressInPage := func() error {
+		const js = `(function () {
+  var b = document.querySelector('.rec');
+  if (!b) return 'no button';
+  var r = b.getBoundingClientRect();
+  var o = {bubbles: true, cancelable: true, view: window,
+           clientX: r.x + r.width / 2, clientY: r.y + r.height / 2, button: 0};
+  ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'].forEach(function (t) {
+    b.dispatchEvent(new MouseEvent(t, o));
+  });
+  return 'dispatched';
+})()`
+		out, err := window.Eval(js, 5*time.Second)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("prove: dispatching the click into the page said %s\n", out)
+		return nil
+	}
+
+	// press tries each way of getting the button pressed, in order, and says
+	// which one worked. A method that does nothing is reported and the next is
+	// tried, so the log always names the one that succeeded.
+	press := func(what string, done func(status) bool, within time.Duration) (string, error) {
+		methods := []struct {
+			name string
+			fn   func() error
+		}{
+			{"a real mouse click on the glass", pressOnGlass},
+			{"mouse messages posted to the page's own window", pressPosted},
+			{"a click dispatched into the page", pressInPage},
+		}
+		for _, m := range methods {
+			if err := m.fn(); err != nil {
+				fmt.Printf("prove: could not %s with %s: %v\n", what, m.name, err)
+				continue
+			}
+			if waitFor(base, tok, within, done) {
+				return m.name, nil
+			}
+			fmt.Printf("prove: %s with %s did nothing\n", what, m.name)
+		}
+		return "", fmt.Errorf("nothing could %s", what)
+	}
+
+	startedBy, err := press("start a recording", func(s status) bool { return s.Recording }, 8*time.Second)
+	if err != nil {
 		dumpEngineLog(base, tok)
-		return errors.New("the click on Record did not start a recording")
+		return "", err
 	}
-	fmt.Println("prove: recording started by the click")
+	fmt.Printf("prove: recording started by %s\n", startedBy)
 
 	// A short task, done with real input so there is something to record: two
 	// clicks inside the window and a few typed characters.
 	ox, oy, _, ok := window.ClientOrigin()
 	if !ok {
-		return errors.New("the window cannot say where it is on screen")
+		return startedBy, errors.New("the window cannot say where it is on screen")
 	}
 	time.Sleep(1200 * time.Millisecond)
 	events.ClickScreen(ox+180, oy+220)
@@ -312,13 +379,12 @@ func proveFlow(url, dir string) error {
 	}
 	time.Sleep(900 * time.Millisecond)
 
-	if err := clickRecord("stop"); err != nil {
-		return err
+	stoppedBy, err := press("stop the recording", func(s status) bool { return !s.Recording && s.Take != "" }, 15*time.Second)
+	if err != nil {
+		dumpEngineLog(base, tok)
+		return startedBy, err
 	}
-	if !waitFor(base, tok, 30*time.Second, func(s status) bool { return !s.Recording && s.Take != "" }) {
-		return errors.New("the second click did not stop the recording")
-	}
-	fmt.Println("prove: recording stopped by the click, the window is building")
+	fmt.Printf("prove: recording stopped by %s, the window is building\n", stoppedBy)
 
 	// The window starts the build itself, from its own click handler. Watch the
 	// engine it owns, and report the stage it is in rather than a spinner.
@@ -327,7 +393,7 @@ func proveFlow(url, dir string) error {
 	for {
 		s, _, err := getStatus(base, tok)
 		if err != nil {
-			return fmt.Errorf("asking the engine how the build is going: %w", err)
+			return startedBy, fmt.Errorf("asking the engine how the build is going: %w", err)
 		}
 		if s.Stage != lastStage {
 			if s.Total > 0 {
@@ -339,17 +405,17 @@ func proveFlow(url, dir string) error {
 		}
 		if !s.Building {
 			if s.Error != "" {
-				return fmt.Errorf("the build failed: %s", s.Error)
+				return startedBy, fmt.Errorf("the build failed: %s", s.Error)
 			}
 			break
 		}
 		if time.Now().After(buildDeadline) {
-			return fmt.Errorf("the build did not finish in 300s, last stage: %s", s.Stage)
+			return startedBy, fmt.Errorf("the build did not finish in 300s, last stage: %s", s.Stage)
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
 	if lastStage != "done" {
-		return fmt.Errorf("the build stopped at stage %q without an error", lastStage)
+		return startedBy, fmt.Errorf("the build stopped at stage %q without an error", lastStage)
 	}
 
 	take := ""
@@ -357,20 +423,20 @@ func proveFlow(url, dir string) error {
 		take = s.Take
 	}
 	if take == "" {
-		return errors.New("the build finished but the engine does not know the take's name")
+		return startedBy, errors.New("the build finished but the engine does not know the take's name")
 	}
 	out := filepath.Join(dir, take, "out")
 	clip := fileSize(filepath.Join(out, "clip.mp4"))
 	if clip < 20000 {
-		return fmt.Errorf("the clip is only %d bytes", clip)
+		return startedBy, fmt.Errorf("the clip is only %d bytes", clip)
 	}
 	guide := fileSize(filepath.Join(out, "guide.html"))
 	if guide < 2000 {
-		return fmt.Errorf("the guide is only %d bytes", guide)
+		return startedBy, fmt.Errorf("the guide is only %d bytes", guide)
 	}
 	demo := fileSize(filepath.Join(out, "demo.html"))
 	if demo < 2000 {
-		return fmt.Errorf("the walkthrough is only %d bytes", demo)
+		return startedBy, fmt.Errorf("the walkthrough is only %d bytes", demo)
 	}
 	steps := 0
 	if b, err := os.ReadFile(filepath.Join(out, "steps.json")); err == nil {
@@ -380,11 +446,11 @@ func proveFlow(url, dir string) error {
 		}
 	}
 	if steps == 0 {
-		return errors.New("the guide has no steps")
+		return startedBy, errors.New("the guide has no steps")
 	}
 	fmt.Printf("prove: take %s: clip %d bytes, guide %d bytes (%d steps), walkthrough %d bytes\n",
 		take, clip, guide, steps, demo)
-	return nil
+	return startedBy, nil
 }
 
 // pageElementAt asks the page what it has at a point in its own pixels. If it

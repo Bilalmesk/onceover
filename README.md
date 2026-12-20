@@ -27,12 +27,15 @@ Everything runs on the machine. No account, no upload, no model, no key.
 | Typed text read back off the field | **proven on Linux** | with the keystroke text stripped from the events, the guide still says `Type "Acme Studios"` |
 | Capture on Windows (GDI BitBlt) | **proven** | run 50533807586: a real 1024x768 desktop captured at 10 fps |
 | Mouse and keyboard hooks on Windows | **proven** | run 50533807586: a click landed within 12 px of where it was sent, and the keyboard callback fired |
-| The app window (Win32 frame + WebView2) | **proven** | run 50541604293: environment, controller and navigation completed on the ui thread; `PASS: window opened and stayed open` |
-| The installer | **not written yet** | later slice |
+| The app window (Win32 frame + WebView2) | **proven** | run 50563181308: the page loads in WebView2 with its own script running (`href`, `readyState`, body length and the Record button are read out of the page itself) |
+| The installer | **proven** | run 50544712732: install, launch from the installed copy, uninstall, with the shortcuts checked |
+| A build on Windows (clip, guide, walkthrough) | **proven** | run 50559870550: `finishing the clip` then `done`, clip 40662 bytes with the guide and the walkthrough beside it |
+| Record started by a real mouse click on the app's Record button | **unproven** | the click reaches the page's window and the page does not see it; the page's own click path is proved, the glass is not |
+| The page, in a real browser, on every push | **proven** | `scripts/pagecheck.mjs` in the linux job: the page loads, runs and reports where its Record button is |
 
-The Windows job in `.github/workflows/ci.yml` runs `go build`, `go vet`, `go test`
-and a two-second real capture on `windows-latest`. Until it has run, nothing
-Windows-side is proven.
+The Windows job in `.github/workflows/ci.yml` builds, vets, tests, records a real
+1024x768 desktop, opens the window, installs the app, records and builds a take,
+and uploads what it built. A row above says `proven` only where a run showed it.
 
 ## How it works
 
