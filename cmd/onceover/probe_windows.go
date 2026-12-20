@@ -37,9 +37,13 @@ func cmdProbe(args []string) {
 		if err != nil {
 			fatal("probe: " + err.Error())
 		}
-		window.InitCOMForAccessibility()
-		name, rect, ok := window.ControlAt(x, y)
-		fmt.Printf("ask %d,%d: %s\n", x, y, describeControl(name, rect, ok))
+		c := window.Inspect(x, y)
+		// Both interfaces, on their own lines, in a shape a script can match:
+		// which one answered and what it said are the whole point of asking.
+		fmt.Printf("ask %d,%d: msaa name=%q role=%d state=0x%08x protected=%t ok=%t\n",
+			x, y, c.MSAAName, c.MSAARole, uint32(c.MSAAState), c.MSAAState&stateProtected != 0, c.MSAAOK)
+		fmt.Printf("ask %d,%d: uia name=%q type=%d password=%t rect=%s seen=%t err=%q\n",
+			x, y, c.UIAName, c.UIAType, c.UIAPassword, rectString(c.Rect), c.UIASeen, c.UIAErr)
 		return
 	}
 
@@ -86,14 +90,16 @@ func cmdProbe(args []string) {
 	}
 }
 
-// describeControl is one line about what the tree said, in a shape a script can
-// match: the name it gave, where it said the control is, and whether it is the
-// control the point is actually over.
-func describeControl(name string, rect [4]int, ok bool) string {
-	if !ok {
-		return "nothing"
+// stateProtected is STATE_SYSTEM_PROTECTED: what the older tree says about a
+// control whose text must not be read back.
+const stateProtected = 0x20000000
+
+// rectString is a rectangle in one form, so no two lines print it two ways.
+func rectString(r [4]int) string {
+	if r == [4]int{} {
+		return "none"
 	}
-	return fmt.Sprintf("name=%q rect=%d,%d,%d,%d", name, rect[0], rect[1], rect[2], rect[3])
+	return fmt.Sprintf("%d,%d,%d,%d", r[0], r[1], r[2], r[3])
 }
 
 // describeEvent is the same line about an event the recorder wrote.

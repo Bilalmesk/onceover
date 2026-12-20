@@ -159,6 +159,21 @@ jobs:
           ./scripts/prove-field.ps1 -Exe .\onceover.exe
           if ($LASTEXITCODE -ne 0) { throw "the field proof exited $LASTEXITCODE" }
 
+      # Which interface can see that a field holds a password. A guessed slot
+      # in a privacy feature is worse than no redaction, because it looks like
+      # it blurred, so this asks a real Win32 password box, a plain box, a
+      # button, and a password field inside Chromium, and fails unless a
+      # password field is recognisable as one in both places.
+      - name: a password field is private in both interfaces
+        shell: pwsh
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          go build -o onceover.exe ./cmd/onceover
+          if ($LASTEXITCODE -ne 0) { throw "build exited $LASTEXITCODE" }
+          ./scripts/prove-private.ps1 -Exe .\onceover.exe
+          if ($LASTEXITCODE -ne 0) { throw "the private proof exited $LASTEXITCODE" }
+
       # The window is a Win32 frame hosting WebView2. This proves it is created,
       # that the runtime initialises and that the page is navigated to - and it
       # fails the job when any of those stops being true.
