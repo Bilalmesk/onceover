@@ -221,6 +221,18 @@ func buildTake(dir string, o buildOptions) (int, error) {
 		// be silent: quiet is for the window's own progress, not for the
 		// numbers the proof is made of.
 		fmt.Println(logline.Card(p.Take.Width, p.Take.Height, cw, ch, cx, cy, ro.W, ro.H))
+		// What the card costs the picture, step by step. A crop narrower than the
+		// card is enlarged to fill it, and an enlarged crop is soft in a way no
+		// screenshot of the clip shows: every frame of it is equally soft, so
+		// there is nothing in the picture to compare it with. The factor is
+		// printed for each step so a take that was blown up is a number in the
+		// log rather than an impression of one.
+		for _, sh := range shots {
+			if sh.Step == 0 || sh.Rect[2] <= 0 || sh.Rect[3] <= 0 {
+				continue
+			}
+			fmt.Println(logline.Scale(sh.Step, sh.Rect, cw, ch, float64(cw)/float64(sh.Rect[2])))
+		}
 		st, err := render.Clip(p, cam, tl, redact.Spans(p.Events), ro)
 		if err != nil {
 			return 0, fmt.Errorf("clip: %w", err)

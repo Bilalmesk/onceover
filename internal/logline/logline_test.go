@@ -3,6 +3,7 @@ package logline
 import (
 	"os"
 	"regexp"
+	"strings"
 	"testing"
 )
 
@@ -71,5 +72,17 @@ func TestTheHarnessFindsTheseLines(t *testing.T) {
 				t.Fatalf("the workflow greps %q, which no line in this package produces: that check cannot pass", re.String())
 			}
 		}
+	}
+}
+
+// The scale line is what turns "this clip looks soft" into a number per step.
+func TestScaleSaysEnlargedOrNot(t *testing.T) {
+	enlarged := Scale(3, [4]int{100, 100, 298, 213}, 684, 492, 2.295)
+	if !strings.Contains(enlarged, "scale 2.30 (enlarged)") {
+		t.Fatalf("a crop smaller than its card is not reported as enlarged: %s", enlarged)
+	}
+	oneToOne := Scale(1, [4]int{0, 0, 684, 492}, 684, 492, 1)
+	if !strings.Contains(oneToOne, "scale 1.00 (1:1)") {
+		t.Fatalf("a crop the size of its card is not reported as 1:1: %s", oneToOne)
 	}
 }

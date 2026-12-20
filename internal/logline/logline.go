@@ -32,3 +32,22 @@ func Cut(title string, cut, drawn [4]int) string {
 	return fmt.Sprintf("crop: the task happened in %q; the take is %d,%d %dx%d (the window as drawn is %d,%d %dx%d)",
 		title, cut[0], cut[1], cut[2], cut[3], drawn[0], drawn[1], drawn[2], drawn[3])
 }
+
+// Scale is one step's crop beside the card it is drawn in, and the factor
+// between them.
+//
+// A step's crop is scaled to fill the card, so a crop narrower than the card is
+// enlarged, and an enlarged crop is soft in a way no screenshot of the clip
+// shows - every frame of it is equally soft, so there is nothing to compare it
+// with. Printing the factor turns that into a number per step.
+func Scale(step int, crop [4]int, cardW, cardH int, scale float64) string {
+	word := "1:1"
+	switch {
+	case scale > 1.005:
+		word = "enlarged"
+	case scale < 0.995:
+		word = "reduced"
+	}
+	return fmt.Sprintf("clip: step %d crop %dx%d in a %dx%d card, scale %.2f (%s)",
+		step, crop[2], crop[3], cardW, cardH, scale, word)
+}
