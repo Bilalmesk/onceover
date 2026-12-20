@@ -114,9 +114,12 @@ def yavg(args):
     return float(m[-1]) if m else None
 
 
-def card_mean(clip, card):
+def card_mean(clip, card, frame=None):
     cw, ch, cx, cy = card
-    return yavg([clip, "crop=%d:%d:%d:%d,signalstats,metadata=print:file=-" % (cw, ch, cx, cy)])
+    vf = "crop=%d:%d:%d:%d,signalstats,metadata=print:file=-" % (cw, ch, cx, cy)
+    if frame is not None:
+        vf = "select=eq(n\\,%d),%s" % (frame, vf)
+    return yavg([clip, vf])
 
 
 def outside_mean(clip, card, frame, size):
@@ -263,6 +266,14 @@ def main(argv):
         say("the clip's card looks like the take's step picture",
             shot is not None and cm is not None and abs(cm - shot) <= 35,
             "card %.3f against the picture's %.3f" % (cm or -1, shot or -1))
+        # The opening is the frame that matters: a whole-clip average hides two
+        # seconds of the wrong window inside a minute of the right one, which is
+        # exactly how a clip that began on the runner's console passed this
+        # check. Frame 0 has to be the take too.
+        first = card_mean(a.clip, (card[0], card[1], card[2], card[3]), frame=0)
+        say("the clip's first frame is the take's window",
+            shot is not None and first is not None and abs(first - shot) <= 35,
+            "frame 0 card %.3f against the picture's %.3f" % (first if first is not None else -1, shot or -1))
 
     if not a.skip_surround:
         frames = sorted({0, info["frames"] // 2, max(info["frames"] - 1, 0)})

@@ -130,7 +130,10 @@ func buildTake(dir string, o buildOptions) (int, error) {
 		}
 		off = measured
 	}
-	if off != 0 && !o.Quiet {
+	// Printed whether the build is quiet or not: the Windows proof builds
+	// quietly, and a number a check depends on cannot be silent. Quiet is for
+	// the window's own progress, not for the facts the proof is made of.
+	if off != 0 {
 		fmt.Printf("clock: the video is %.1fs behind the events; every step's moment moved back by that much\n", float64(off)/1000)
 	}
 	from := firstTaskMs(p) - float64(stepOpt.Open) - float64(off)
@@ -189,13 +192,15 @@ func buildTake(dir string, o buildOptions) (int, error) {
 			}
 		}
 		fmt.Printf("video: %d steps, %d shots, begins at %.1fs\n", held, len(shots), float64(stepcut.Start(shots))/1000)
-		if front > 0 {
+		{
 			cut := front - stepcut.Start(shots)
 			if cut < 0 {
 				cut = 0
 			}
-			fmt.Printf("clip: the window is %q from %.1fs; %d ms before it was cut\n",
-				window, float64(front)/1000, cut)
+			if front > 0 {
+				fmt.Printf("clip: the window is %q from %.1fs; %d ms before it was cut\n",
+					window, float64(front)/1000, cut)
+			}
 		}
 	}
 
