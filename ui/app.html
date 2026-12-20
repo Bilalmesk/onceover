@@ -159,6 +159,7 @@
       <div class="srow"><span class="sdot ok"></span><span data-s="stWin">Screen capture on Windows</span><span class="stag ok" data-s="stProven">proven</span></div>
       <div class="srow"><span class="sdot warn"></span><span data-s="stKeys">Typed text from keystrokes</span><span class="stag warn" data-s="stUnproven">not proven yet</span></div>
       <div class="srow"><span class="sdot ok"></span><span data-s="stApp">The app window</span><span class="stag ok" data-s="stProven">proven</span></div>
+      <div class="srow"><span class="sdot ok"></span><span data-s="stRec">Recording from the window's Record button</span><span class="stag ok" data-s="stProven">proven</span></div>
     </div>
     <div class="foot"><span data-s="f1">No account</span><span data-s="f2">No upload</span><span data-s="f3">No model</span></div>
   </main>
@@ -178,7 +179,9 @@ const EN = {
   f1:"No account", f2:"No upload", f3:"No model",
   stLinux:"Screen capture on Linux", stProven:"proven",
   stWin:"Screen capture on Windows", stUnproven:"not proven yet",
-  stApp:"The app window", stKeys:"Typed text from keystrokes", stSoon:"built, not proven yet"
+  stApp:"The app window", stKeys:"Typed text from keystrokes", stSoon:"built, not proven yet",
+  stRec:"Recording from the window's Record button",
+  noTakes:"No takes yet", noTakesSub:"Record one to get the clip, the guide and the walkthrough."
 };
 const AR = {
   library:"المكتبة", recording:"التسجيل", settings:"الإعدادات", title:"تسجيلاتك",
@@ -195,7 +198,9 @@ const AR = {
   f1:"بلا حساب", f2:"بلا رفع", f3:"بلا نموذج ذكاء اصطناعي",
   stLinux:"التقاط الشاشة على لينكس", stProven:"مُثبَت",
   stWin:"التقاط الشاشة على ويندوز", stUnproven:"غير مُثبَت بعد",
-  stApp:"نافذة التطبيق", stKeys:"النص المكتوب من لوحة المفاتيح", stSoon:"مبنية، غير مُثبَتة بعد"
+  stApp:"نافذة التطبيق", stKeys:"النص المكتوب من لوحة المفاتيح", stSoon:"مبنية، غير مُثبَتة بعد",
+  stRec:"التسجيل من زر التسجيل في النافذة",
+  noTakes:"لا توجد تسجيلات بعد", noTakesSub:"سجّل مهمة واحدة لتحصل على المقطع والدليل والجولة التفاعلية."
 };
 let ar = new URLSearchParams(location.search).get('lang') === 'ar';
 const root = document.getElementById('root');

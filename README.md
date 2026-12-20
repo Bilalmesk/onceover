@@ -30,7 +30,9 @@ Everything runs on the machine. No account, no upload, no model, no key.
 | The app window (Win32 frame + WebView2) | **proven** | run 50563181308: the page loads in WebView2 with its own script running (`href`, `readyState`, body length and the Record button are read out of the page itself) |
 | The installer | **proven** | run 50544712732: install, launch from the installed copy, uninstall, with the shortcuts checked |
 | A build on Windows (clip, guide, walkthrough) | **proven** | run 50559870550: `finishing the clip` then `done`, clip 40662 bytes with the guide and the walkthrough beside it |
-| The page's script running inside the WebView2 window | **unproven** | the page loads and renders, the script is served with a 200 and the right type, and its first line never runs there; it does run in a browser. The Record button has no handler until this is fixed, so the click is downstream of it |
+| The page's script running inside the WebView2 window | **proven** | run 50602404923: the page's own scripts run, the button has a handler, and a real mouse click on it starts a recording. The cause of the long failure was the app turning JavaScript off through a miscounted settings slot; every setting is now read back and printed |
+| A take recorded from the installed app's Record button | **proven** | run 50602404923: a real click on the glass started it, and the take came out with clip 673848 bytes, guide 558126 bytes (three steps) and walkthrough 560269 bytes |
+| WebView2's DevTools console as a diagnostic | **unproven** | `GetDevToolsProtocolEventReceiver` for `Log.entryAdded` fails with `0x802a000c`, so the console capture subscribes to nothing. Kept because it costs nothing; it is not evidence |
 | The page, in a real browser, on every push | **proven** | `scripts/pagecheck.mjs` in the linux job: the page loads, runs and reports where its Record button is |
 
 The Windows job in `.github/workflows/ci.yml` builds, vets, tests, records a real

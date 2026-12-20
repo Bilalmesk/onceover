@@ -114,9 +114,13 @@ const (
 	putIsScriptEnabled     = 4
 	putIsWebMessageEnabled = 6
 	putScriptDialogs       = 8
+	getIsStatusBarEnabled  = 9
 	putIsStatusBarEnabled  = 10
+	getAreDevToolsEnabled  = 11
 	putAreDevToolsEnabled  = 12
+	getContextMenusEnabled = 13
 	putContextMenusEnabled = 14
+	getIsZoomControl       = 17
 	putIsZoomControl       = 18
 
 	// Handlers
@@ -626,11 +630,26 @@ func makeController() {
 			s.call(putAreDevToolsEnabled, 0)
 			s.call(putIsStatusBarEnabled, 0)
 			s.call(putIsZoomControl, 0)
-			var enabled int32 = -1
-			if r := s.call(getIsScriptEnabled, uintptr(unsafe.Pointer(&enabled))); r == 0 {
-				fmt.Printf("window: scripts enabled in the page: %v\n", enabled != 0)
-			} else {
-				fmt.Printf("window: could not read whether scripts are enabled: 0x%x\n", uint32(r))
+			// Every setting written above is read back and printed. A slot that
+			// is off by one does not fail: it silently writes to the wrong
+			// property, and the only way to see that is to ask what the value
+			// actually is afterwards.
+			for _, v := range []struct {
+				name string
+				slot int
+			}{
+				{"scripts enabled", getIsScriptEnabled},
+				{"status bar", getIsStatusBarEnabled},
+				{"devtools", getAreDevToolsEnabled},
+				{"context menus", getContextMenusEnabled},
+				{"zoom control", getIsZoomControl},
+			} {
+				var got int32 = -1
+				if r := s.call(v.slot, uintptr(unsafe.Pointer(&got))); r == 0 {
+					fmt.Printf("window: setting %s: %v\n", v.name, got != 0)
+				} else {
+					fmt.Printf("window: setting %s: could not be read (0x%x)\n", v.name, uint32(r))
+				}
 			}
 		}
 

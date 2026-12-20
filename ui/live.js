@@ -49,6 +49,18 @@
     } catch (_) {}
   }
 
+  // The page carries both languages; a line this script writes itself has to
+  // come from the same place, or an Arabic window shows English in the one
+  // place a new person looks first.
+  function tr(key) {
+    try {
+      const dict = (typeof ar !== 'undefined' && ar) ? AR : EN;
+      return dict[key] || key;
+    } catch (e) {
+      return key;
+    }
+  }
+
   function setText(key, text) {
     const el = document.querySelector(`[data-s="${key}"]`);
     if (el) el.textContent = text;
@@ -99,8 +111,8 @@
   async function refresh() {
     const {takes} = await call('/api/takes');
     if (!takes || !takes.length) {
-      setText('takeTitle', 'No takes yet');
-      setText('takeMeta', 'Record one to get the clip, the guide and the walkthrough.');
+      setText('takeTitle', tr('noTakes'));
+      setText('takeMeta', tr('noTakesSub'));
       return null;
     }
     // The newest take is the one the person just made. The engine sorts by
