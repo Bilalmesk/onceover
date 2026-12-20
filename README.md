@@ -65,10 +65,14 @@ step says what was done - `Click in Notepad` - rather than `Click here`.
 - One label in the demo guide reads "Total" where the click was on the VAT
   toggle; that take was made before labels came from the accessibility tree, and
   the switch has no name of its own.
-- When the tree has no name for a control and the optical reader has no text
-  either, a step describes what was done instead of naming it. That is the
-  floor, not the goal: UI Automation, which names more controls than the older
-  tree does, is not wired up yet.
+- When neither accessibility tree can name a control and the optical reader has
+  no text either, a step describes what was done instead of naming it. Both
+  trees are asked - the older one for classic Win32 controls, UI Automation for
+  what WinUI, WPF and browsers report - so this is the floor, not the goal.
+- A field that neither tree will name is not recorded at all: the text typed
+  into it is dropped and the step says the value was withheld. That is
+  deliberate. A field can be a password, and a take that guessed wrong cannot be
+  un-shared.
 - The source is 1600x900, so a 2.3x zoom is an upscale and looks soft. Capturing
   at 1920x1080 or higher fixes it.
 - The clip is silent. No narration, no music.
@@ -87,6 +91,5 @@ The proof table, the run numbers and the story of what the Windows runner taught
 
 - **A take you can run again.** A take is a script as much as a recording: it knows each step's moment, its control and its name. Replaying it against the live app turns "is this guide still true?" into a list - step 4 no longer finds "New invoice" - which is the thing a screen recorder cannot tell you today. The design is written ([`docs/replay.md`](docs/replay.md)) and the first slice exists: the resolution rules, the report, and the rule for a name that carries data like an invoice number. What is not built yet is the live-window side of it and the actions.
 - **Higher-DPI capture.** The zoom is soft because the crop is taken from the capture at native pixels and blown up: a 686x492 window gives a 312x175 crop at the 2.2x limit. Windows will give the pixels if the capture asks for them, and a step that is not close enough to read the control is not doing its job, so this is a fix rather than a limitation to live with.
-- **Marking a field as private**, so a take of a form can blur what it should. The engine can blur; nothing marks a field yet.
 - **The Arabic**, reviewed by a native speaker from `docs/arabic-review.md`.
 - **Typed text on Windows** from the keystrokes themselves, rather than the key-character fallback.
