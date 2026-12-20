@@ -109,6 +109,21 @@ keyboard at all: the guide reads the field's value back off the screen, which
 is what the reader sees anyway, and that path is proven on Linux with the
 keystroke text removed from the events entirely.
 
+Two things learned the hard way on a Windows runner, both recorded here so the
+next reader does not repeat them:
+
+- The page's script is served **inline** in the document. Served as a separate
+  request it answered 200 with `text/javascript` and the right length, and the
+  WebView2 renderer never executed it, while inline script in the same page ran
+  and its globals were readable through the app's own probe. The script stays a
+  file of its own in the repository; the engine puts it into the page when it
+  serves it.
+- WebView2's DevTools protocol is **not** a working diagnostic here yet:
+  `GetDevToolsProtocolEventReceiver` for `Log.entryAdded` fails with `0x802a000c`,
+  so the console capture subscribes to nothing and an empty console proves
+  nothing. It is kept because it costs nothing and may be fixed later; it is not
+  evidence.
+
 ## A build says where it is
 
 A build that neither finishes nor fails is worse than one that fails: the person

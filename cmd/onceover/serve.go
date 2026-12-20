@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -127,7 +128,19 @@ func engineMux(root, uiDir, tok string) http.Handler {
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/" {
 			noStore(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				http.ServeFile(w, r, filepath.Join(uiDir, "app.html"))
+				// The page is served with its script already inside it. The app
+				// ships its own UI, so a second request over loopback has no
+				// reason to exist - and in WebView2 that request is answered
+				// 200 and then declined by the renderer, which leaves a page
+				// that renders and does nothing.
+				body, err := inlinePage(filepath.Join(uiDir, "app.html"), filepath.Join(uiDir, "live.js"))
+				if err != nil {
+					http.Error(w, err.Error(), 500)
+					return
+				}
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.Header().Set("Content-Length", fmt.Sprint(len(body)))
+				_, _ = w.Write(body)
 			})).ServeHTTP(w, r)
 			return
 		}
@@ -313,4 +326,36 @@ func orEmpty(b []byte) []byte {
 		return []byte("[]")
 	}
 	return b
+}
+
+// inlinePage puts the page's script inside the page. The script stays a file of
+// its own in the repository, so it is reviewable and diffable; it is the served
+// document that carries it inline.
+func inlinePage(pagePath, jsPath string) ([]byte, error) {
+	page, err := os.ReadFile(pagePath)
+	if err != nil {
+		return nil, err
+	}
+	js, err := os.ReadFile(jsPath)
+	if err != nil {
+		// No script to inline is not a failure of the page: it still renders.
+		return page, nil
+	}
+	const tag = `<script src="/ui/live.js"`
+	i := bytes.Index(page, []byte(tag))
+	if i < 0 {
+		return page, nil
+	}
+	end := bytes.Index(page[i:], []byte("</script>"))
+	if end < 0 {
+		return page, nil
+	}
+	end += i + len("</script>")
+	out := make([]byte, 0, len(page)+len(js)+32)
+	out = append(out, page[:i]...)
+	out = append(out, []byte("<script>\n")...)
+	out = append(out, js...)
+	out = append(out, []byte("\n</script>")...)
+	out = append(out, page[end:]...)
+	return out, nil
 }
