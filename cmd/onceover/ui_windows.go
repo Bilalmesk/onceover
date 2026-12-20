@@ -244,6 +244,7 @@ func proveFlow(url, dir, uiDir string) (string, error) {
 		{"scriptSrcs", "JSON.stringify([].map.call(document.scripts, function (s) { return s.src || ('inline:' + s.textContent.length); }))"},
 		{"counters", "typeof window.__ocCounts"},
 		{"liveMarker", "String(window.__ocLive)"},
+		{"title", "document.title"},
 		{"contentType", "document.contentType"},
 		{"userAgent", "navigator.userAgent"},
 		{"scriptLoads", "JSON.stringify(performance.getEntriesByType('resource').filter(function (e) { return /live\\.js/.test(e.name); }).map(function (e) { return {status: e.responseStatus, ms: Math.round(e.duration), bytes: e.transferSize}; }))"},

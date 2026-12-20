@@ -5,16 +5,23 @@
   // A marker at the first line, moved along as this file runs. If the page
   // reports nothing at all, the marker says whether this script ran at all and
   // where it stopped, instead of leaving it to be guessed at from outside.
-  window.__ocLive = 'started';
+  // The marker goes to the document title as well as to window: if the title
+  // carries it and window does not, this script is running somewhere the probe
+  // is not looking.
+  function mark(v) {
+    window.__ocLive = v;
+    try { document.title = 'onceover ' + v; } catch (e) {}
+  }
+  mark('started');
   window.onerror = function (m, f, l) {
-    window.__ocLive = 'error:' + m;
+    mark('error:' + m);
     return false;
   };
   // The window injects the token before any of this runs, so a navigation that
   // loses its query string cannot leave the page silently inert.
   const token = (typeof window.__ocToken === 'string' && window.__ocToken)
     || new URLSearchParams(location.search).get('token');
-  window.__ocLive = token ? 'token' : 'no-token';
+  mark(token ? 'token' : 'no-token');
   if (!token) return; // opened as a file: the static demo stands
 
   const $ = (s) => document.querySelector(s);
@@ -164,7 +171,7 @@
     if (!rec) {
       // Not a failure yet: the call below runs again when the document is
       // ready. Say so, so a page that never wires is visible in the log.
-      window.__ocLive = 'no-button:' + document.readyState;
+      mark('no-button:' + document.readyState);
       reportProblem('wire', 'no Record button yet, readyState=' + document.readyState);
       return;
     }
@@ -202,7 +209,7 @@
         if (timer) { clearInterval(timer); timer = null; }
       }
     };
-    window.__ocLive = 'wired:' + typeof rec.onclick;
+    mark('wired:' + typeof rec.onclick);
     reportProblem('wire', 'wired, readyState=' + document.readyState + ', onclick=' + typeof rec.onclick);
   }
 
