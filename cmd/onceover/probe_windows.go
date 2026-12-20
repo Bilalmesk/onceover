@@ -33,6 +33,12 @@ func cmdProbe(args []string) {
 	wait := fs.Float64("wait", 1.5, "seconds to let the tree answer")
 	_ = fs.Parse(args)
 
+	// The recorder makes the process DPI aware before anything else, and a
+	// rectangle is only in the same space as a captured frame because of it. A
+	// probe that did not do the same would report rectangles the recorder would
+	// never see.
+	window.MakeDPIAware()
+
 	if *ask != "" {
 		x, y, err := parsePoint(*ask)
 		if err != nil {
@@ -50,7 +56,10 @@ func cmdProbe(args []string) {
 		// which one answered and what it said are the whole point of asking.
 		fmt.Printf("ask %d,%d: msaa name=%q role=%d state=0x%08x protected=%t ok=%t\n",
 			x, y, c.MSAAName, c.MSAARole, uint32(c.MSAAState), c.MSAAState&stateProtected != 0, c.MSAAOK)
-		fmt.Printf("ask %d,%d: uia name=%q type=%d password=%t rect=%s seen=%t err=%q\n",
+		// isPassword, not password: a line that says password= is masked out of
+		// a runner's log, and the whole point of printing it is that a reader
+		// can see it.
+		fmt.Printf("ask %d,%d: uia name=%q type=%d isPassword=%t rect=%s seen=%t err=%q\n",
 			x, y, c.UIAName, c.UIAType, c.UIAPassword, rectString(c.Rect), c.UIASeen, c.UIAErr)
 		return
 	}

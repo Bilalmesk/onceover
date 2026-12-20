@@ -61,7 +61,7 @@ function Record([int]$x, [int]$y, [string]$text, [string]$tag, [string]$moveTo =
 }
 
 function IsProtected([pscustomobject]$a) {
-  return ($a.Msaa -match 'protected=true') -or ($a.Uia -match 'password=true')
+  return ($a.Msaa -match 'protected=true') -or ($a.Uia -match 'isPassword=true')
 }
 
 # ------------------------------------------------------------------ WinForms
@@ -85,7 +85,9 @@ $secret.AccessibleName = "Password"
 $button = New-Object System.Windows.Forms.Button
 $button.Location = New-Object System.Drawing.Point(28, 140)
 $button.Size = New-Object System.Drawing.Size(180, 32)
-$button.Text = "Save & export"
+# The double ampersand is how WinForms writes one literal ampersand: a single
+# one marks the mnemonic and is not part of the text or the name.
+$button.Text = "Save && export"
 
 $form.Controls.Add($plain)
 $form.Controls.Add($secret)
@@ -196,7 +198,7 @@ if (-not (IsProtected $askChrome1) -and -not (IsProtected $askChrome2)) {
 }
 $chromeBy = @()
 if ($askChrome2.Msaa -match 'protected=true') { $chromeBy += "MSAA" }
-if ($askChrome2.Uia -match 'password=true') { $chromeBy += "UI Automation" }
+if ($askChrome2.Uia -match 'isPassword=true') { $chromeBy += "UI Automation" }
 Write-Host "a Chromium password field is seen as private by $($chromeBy -join ' and ')"
 if ($recChrome.Typed -notmatch 'sensitive=true') {
   throw "a typing run into a Chromium password field was not marked private: $($recChrome.Typed)"
