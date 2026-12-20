@@ -136,7 +136,7 @@ func buildTake(dir string, o buildOptions) (int, error) {
 	if off != 0 {
 		fmt.Printf("clock: the video is %.1fs behind the events; every step's moment moved back by that much\n", float64(off)/1000)
 	}
-	from := firstTaskMs(p) - float64(stepOpt.Open) + float64(off)
+	from := firstTaskMs(p) - float64(stepOpt.Open) - float64(off)
 	// The timeline starts where the clip does. Cutting the clip but not the
 	// timeline would leave the two disagreeing about which second is which.
 	if float64(front) > from {
@@ -342,10 +342,10 @@ func clipSize(vw, vh int) (int, int) {
 // stepActions is what the video needs to know about each step: when it starts,
 // when the action ends, where the pointer was and, when the accessibility tree
 // knew it, the control's own rectangle to frame it by.
-// shiftActions moves every action forward by the measured clock offset, so an
+// shiftActions moves every action back by the measured clock offset, so an
 // action stamped at the moment of the click is looked for at the frame the
-// click is actually on. The video is behind the events, so that frame is
-// later in the source than the stamp, not earlier.
+// click is actually on. internal/clock measures the offset as event time minus
+// video time, so the frame showing an event stamped t is the one at t-off.
 func shiftActions(acts []stepcut.Action, off int64) []stepcut.Action {
 	if off == 0 {
 		return acts
@@ -353,8 +353,8 @@ func shiftActions(acts []stepcut.Action, off int64) []stepcut.Action {
 	out := make([]stepcut.Action, len(acts))
 	copy(out, acts)
 	for i := range out {
-		out[i].From += off
-		out[i].To += off
+		out[i].From -= off
+		out[i].To -= off
 		if out[i].From < 0 {
 			out[i].From = 0
 		}
