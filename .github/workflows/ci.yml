@@ -38,14 +38,23 @@ jobs:
       # it is: this app shipped one, because the stamp was on a constant and a
       # linker flag on a constant is silently ignored. Built with a made-up
       # number, the binary has to say it.
+      # bash on both runners: this is the one step whose whole point is a shell
+      # test, and the windows runner's default shell is pwsh, where $( ) is not
+      # a command substitution. It read "the term 'got=$(...)' is not recognized"
+      # and failed the windows job, which failed the release job with it.
+      # The binaries are built beside the checkout, not in /tmp: go and git-bash
+      # disagree about what /tmp means on windows, and this step would then test
+      # a binary that is not the one it built.
       - name: the version can be stamped into the build
+        shell: bash
         run: |
-          go build -ldflags "-X main.version=9.9.9" -o /tmp/stamped ./cmd/onceover
-          got=$(/tmp/stamped version)
+          go build -ldflags "-X main.version=9.9.9" -o ./stamped-bin ./cmd/onceover
+          got=$(./stamped-bin version)
           echo "$got"
           test "$got" = "onceover 9.9.9" || { echo "the stamp did not reach the binary"; exit 1; }
-          go build -o /tmp/plain ./cmd/onceover
-          /tmp/plain version
+          go build -o ./plain-bin ./cmd/onceover
+          ./plain-bin version
+          rm -f ./stamped-bin ./stamped-bin.exe ./plain-bin ./plain-bin.exe
 
       - name: the harness understands the engine's answers
         run: |
@@ -147,14 +156,23 @@ jobs:
       # it is: this app shipped one, because the stamp was on a constant and a
       # linker flag on a constant is silently ignored. Built with a made-up
       # number, the binary has to say it.
+      # bash on both runners: this is the one step whose whole point is a shell
+      # test, and the windows runner's default shell is pwsh, where $( ) is not
+      # a command substitution. It read "the term 'got=$(...)' is not recognized"
+      # and failed the windows job, which failed the release job with it.
+      # The binaries are built beside the checkout, not in /tmp: go and git-bash
+      # disagree about what /tmp means on windows, and this step would then test
+      # a binary that is not the one it built.
       - name: the version can be stamped into the build
+        shell: bash
         run: |
-          go build -ldflags "-X main.version=9.9.9" -o /tmp/stamped ./cmd/onceover
-          got=$(/tmp/stamped version)
+          go build -ldflags "-X main.version=9.9.9" -o ./stamped-bin ./cmd/onceover
+          got=$(./stamped-bin version)
           echo "$got"
           test "$got" = "onceover 9.9.9" || { echo "the stamp did not reach the binary"; exit 1; }
-          go build -o /tmp/plain ./cmd/onceover
-          /tmp/plain version
+          go build -o ./plain-bin ./cmd/onceover
+          ./plain-bin version
+          rm -f ./stamped-bin ./stamped-bin.exe ./plain-bin ./plain-bin.exe
 
       - name: the harness understands the engine's answers
         shell: pwsh
