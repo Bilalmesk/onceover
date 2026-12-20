@@ -125,6 +125,11 @@ const earlyScript = `
   window.addEventListener('unhandledrejection', function (e) {
     post('rejection', (e.reason && e.reason.message) || e.reason);
   });
+  var counts = {pointerdown: 0, mousedown: 0, click: 0};
+  ['pointerdown', 'mousedown', 'click'].forEach(function (t) {
+    document.addEventListener(t, function () { counts[t]++; }, true);
+  });
+  window.__ocCounts = function () { return JSON.stringify(counts); };
   var ce = console.error;
   console.error = function () {
     try { post('console.error', Array.prototype.join.call(arguments, ' ')); } catch (e) {}
@@ -200,8 +205,8 @@ func proveFlow(url, dir string) error {
 		}
 		// A click that goes to the wrong window looks exactly like a click that
 		// misses a button, so the window is brought forward and the focus put
-		// on the page first, and both are reported.
-		fg, pageFocus := window.FocusPage()
+		// on the page first, and what the system says about it is reported.
+		fi := window.FocusPage()
 		g, ok := window.PageRect()
 		if !ok {
 			return errors.New("the window cannot say where it is on screen")
@@ -212,16 +217,19 @@ func proveFlow(url, dir string) error {
 		y := g.OriginY + int(cssY*g.Scale)
 		fmt.Printf("prove: window %v, client %v, client origin %d,%d, dpi %d, scale %.2f\n",
 			g.Window, g.Client, g.OriginX, g.OriginY, g.DPI, g.Scale)
-		fmt.Printf("prove: foreground=%v pageFocused=%v\n", fg, pageFocus)
+		fmt.Printf("prove: foreground=%v active=0x%x focus=0x%x page-child=0x%x focusOnPage=%v\n",
+			fi.Foreground, fi.Active, fi.Focus, fi.Child, fi.OnPage)
 		fmt.Printf("prove: the button's centre is %.1f,%.1f in the page, which is %d,%d on screen\n", cssX, cssY, x, y)
 		inside := x >= g.OriginX && y >= g.OriginY && x < g.OriginX+g.Client[2] && y < g.OriginY+g.Client[3]
 		fmt.Printf("prove: that point is inside the client area: %v\n", inside)
-		fmt.Printf("prove: before the click, the page has %s there, hasFocus=%s\n",
-			pageElementAt(cssX, cssY), pageHasFocus())
-		events.SyntheticClick(x, y)
-		time.Sleep(400 * time.Millisecond)
-		fmt.Printf("prove: after the click, the page has %s there, hasFocus=%s\n",
-			pageElementAt(cssX, cssY), pageHasFocus())
+		fmt.Printf("prove: before the click, the page has %s there, hasFocus=%s, pointers=%s\n",
+			pageElementAt(cssX, cssY), pageHasFocus(), pagePointerCounts())
+		// Real input at a screen point, not a message to a window: which window
+		// should receive a message is exactly the question that was wrong.
+		events.ClickScreen(x, y)
+		time.Sleep(500 * time.Millisecond)
+		fmt.Printf("prove: after the click, the page has %s there, hasFocus=%s, pointers=%s\n",
+			pageElementAt(cssX, cssY), pageHasFocus(), pagePointerCounts())
 		return nil
 	}
 
@@ -241,9 +249,9 @@ func proveFlow(url, dir string) error {
 		return errors.New("the window cannot say where it is on screen")
 	}
 	time.Sleep(1200 * time.Millisecond)
-	events.SyntheticClick(ox+180, oy+220)
+	events.ClickScreen(ox+180, oy+220)
 	time.Sleep(350 * time.Millisecond)
-	events.SyntheticClick(ox+320, oy+260)
+	events.ClickScreen(ox+320, oy+260)
 	time.Sleep(350 * time.Millisecond)
 	for _, vk := range []uint32{0x49, 0x4E, 0x56, 0x20, 0x34, 0x38, 0x32, 0x31} {
 		events.SyntheticType(vk)
@@ -332,6 +340,18 @@ func proveFlow(url, dir string) error {
 func pageElementAt(x, y float64) string {
 	js := fmt.Sprintf("(function(){var e=document.elementFromPoint(%g,%g);return e?(e.className||e.tagName||'?'):'nothing';})()", x, y)
 	out, err := window.Eval(js, 5*time.Second)
+	if err != nil {
+		return "(no answer: " + err.Error() + ")"
+	}
+	return out
+}
+
+// pagePointerCounts is what the page has seen arrive: pointer and mouse
+// events, counted in the capture phase. If the count moves and nothing else
+// happens, the page's own handler is broken; if it does not move, the input
+// never reached the page at all.
+func pagePointerCounts() string {
+	out, err := window.Eval("window.__ocCounts ? window.__ocCounts() : 'no counter'", 5*time.Second)
 	if err != nil {
 		return "(no answer: " + err.Error() + ")"
 	}

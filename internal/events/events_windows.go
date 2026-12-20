@@ -39,6 +39,7 @@ var (
 	procMouseEvent        = user32.NewProc("mouse_event")
 	procKeybdEvent        = user32.NewProc("keybd_event")
 	procSendInput         = user32.NewProc("SendInput")
+	procGetSystemMetrics  = user32.NewProc("GetSystemMetrics")
 )
 
 const (
@@ -407,6 +408,71 @@ func SyntheticClick(x, y int) {
 	procMouseEvent.Call(mouseEventLeftDown, 0, 0, 0, 0)
 	time.Sleep(30 * time.Millisecond)
 	procMouseEvent.Call(mouseEventLeftUp, 0, 0, 0, 0)
+}
+
+// mouseInput is MOUSEINPUT, and mouseEvent is INPUT with a mouse union: the
+// same forty bytes SendInput expects on a 64-bit build.
+type mouseInput struct {
+	Dx    int32
+	Dy    int32
+	Data  uint32
+	Flags uint32
+	Time  uint32
+	_     uint32
+	Extra uintptr
+}
+
+type mouseEvent struct {
+	Type uint32
+	_    uint32
+	Mi   mouseInput
+}
+
+// ClickScreen clicks at a screen point the way a person does: the pointer
+// moves there and the button goes down and up through SendInput, with absolute
+// coordinates. Posting messages at a window is a different thing, and it needs
+// the window that should receive them; this needs only the point on the glass.
+func ClickScreen(x, y int) {
+	const (
+		inputMouse   = 0
+		moveAbsolute = 0x0001 | 0x8000
+		leftDown     = 0x0002
+		leftUp       = 0x0004
+		smCXScreen   = 0
+		smCYScreen   = 1
+	)
+	sw, _, _ := procGetSystemMetrics.Call(smCXScreen)
+	sh, _, _ := procGetSystemMetrics.Call(smCYScreen)
+	nx, ny := 0, 0
+	if int(sw) > 1 {
+		nx = int(float64(x) * 65535 / float64(int(sw)-1))
+	}
+	if int(sh) > 1 {
+		ny = int(float64(y) * 65535 / float64(int(sh)-1))
+	}
+	// The pointer is put on the point first, so the window under it is the one
+	// the system would give a real click to, and given a moment to settle.
+	procSetCursorPos.Call(uintptr(x), uintptr(y))
+	time.Sleep(80 * time.Millisecond)
+
+	var ev [3]mouseEvent
+	ev[0].Type = inputMouse
+	ev[0].Mi.Dx, ev[0].Mi.Dy, ev[0].Mi.Flags = int32(nx), int32(ny), moveAbsolute
+	ev[1].Type = inputMouse
+	ev[1].Mi.Flags = leftDown
+	ev[2].Type = inputMouse
+	ev[2].Mi.Flags = leftUp
+	size := unsafe.Sizeof(ev[0])
+	if n, _, _ := procSendInput.Call(3, uintptr(unsafe.Pointer(&ev[0])), size); n == 3 {
+		time.Sleep(30 * time.Millisecond)
+		return
+	}
+	// keybd_event's cousin: the oldest path there is, still there when the
+	// newer one refuses.
+	procMouseEvent.Call(mouseEventLeftDown, 0, 0, 0, 0)
+	time.Sleep(30 * time.Millisecond)
+	procMouseEvent.Call(mouseEventLeftUp, 0, 0, 0, 0)
+	time.Sleep(30 * time.Millisecond)
 }
 
 // SyntheticType sends a printable character through the real input path, using

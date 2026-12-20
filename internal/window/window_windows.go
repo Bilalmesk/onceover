@@ -53,6 +53,7 @@ var (
 	procSetForeground      = user32.NewProc("SetForegroundWindow")
 	procGetForeground      = user32.NewProc("GetForegroundWindow")
 	procBringToTop         = user32.NewProc("BringWindowToTop")
+	procGetGUIThreadInfo   = user32.NewProc("GetGUIThreadInfo")
 
 	procCoInitializeEx = ole32.NewProc("CoInitializeEx")
 	procCoUninitialize = ole32.NewProc("CoUninitialize")
@@ -857,16 +858,38 @@ func PageRect() (Geometry, bool) {
 	return g, true
 }
 
+// FocusInfo is what the system says about the focus after the app asked for
+// it: which window is active, which one has the keyboard focus, and whether
+// that focus is on the page inside the frame.
+type FocusInfo struct {
+	Foreground bool
+	Active     uintptr
+	Focus      uintptr
+	Child      uintptr
+	OnPage     bool
+}
+
+// guiThreadInfo is GUITHREADINFO.
+type guiThreadInfo struct {
+	CbSize        uint32
+	Flags         uint32
+	HwndActive    uintptr
+	HwndFocus     uintptr
+	HwndCapture   uintptr
+	HwndMenuOwner uintptr
+	HwndMoveSize  uintptr
+	HwndCaret     uintptr
+	RcCaret       [4]int32
+}
+
 // FocusPage brings the window to the front and puts the keyboard focus on the
-// page inside it, and says whether either actually happened. A click delivered
-// to the wrong window looks exactly like a click that missed a button.
-//
-// It runs on the window's own thread: SetFocus only works for the thread that
-// owns the window, and GetFocus reports the calling thread's focus, so asking
-// from anywhere else would answer a different question.
-func FocusPage() (foreground, pageFocused bool) {
+// page inside it, then asks the system what actually happened. GetFocus answers
+// for the calling thread, so the answer is read with GetGUIThreadInfo for the
+// window's own thread instead of guessed at.
+func FocusPage() FocusInfo {
+	var info FocusInfo
 	if hwnd == 0 {
-		return false, false
+		return info
 	}
 	_ = OnUIThread(func() {
 		procBringToTop.Call(hwnd)
@@ -874,15 +897,22 @@ func FocusPage() (foreground, pageFocused bool) {
 		// The page lives in a child window WebView2 created; the first child
 		// of the frame is it.
 		child, _, _ := procFindWindowEx.Call(hwnd, 0, 0, 0)
+		info.Child = child
 		if child != 0 {
 			procSetFocus.Call(child)
 		}
-		fg, _, _ := procGetForeground.Call()
-		f, _, _ := procGetFocus.Call()
-		foreground = fg == hwnd
-		pageFocused = f != 0 && f == child
 	}, 5*time.Second)
-	return
+
+	var gti guiThreadInfo
+	gti.CbSize = uint32(unsafe.Sizeof(gti))
+	if r, _, _ := procGetGUIThreadInfo.Call(uintptr(uiThreadID), uintptr(unsafe.Pointer(&gti))); r != 0 {
+		info.Active = gti.HwndActive
+		info.Focus = gti.HwndFocus
+	}
+	fg, _, _ := procGetForeground.Call()
+	info.Foreground = fg == hwnd
+	info.OnPage = info.Focus != 0 && (info.Focus == info.Child || info.Focus == hwnd)
+	return info
 }
 
 // uiTask is a function to run on the window's thread, where the window and the
