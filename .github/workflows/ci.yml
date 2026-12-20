@@ -520,8 +520,9 @@ jobs:
           ls -l Onceover-Setup.exe
           # Only the commit that is the tip of main publishes. A superseded run
           # still builds and still keeps its artifact, so its take can be read -
-          # it just does not stand on the release, and the tag can never be a
-          # commit behind main.
+          # it just does not stand on the release. The version check below is the
+          # one that protects the tag; this one keeps a release from being made
+          # from a commit that is already behind.
           git fetch -q origin main
           tip=$(git rev-parse origin/main)
           if [ "$GITHUB_SHA" != "$tip" ]; then
@@ -564,7 +565,25 @@ jobs:
           TAG="v$VERSION"
           NOTES="docs/release-notes-$VERSION.md"
           if [ ! -f "$NOTES" ]; then echo "no release notes at $NOTES"; exit 1; fi
-          gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag 2>/dev/null || true
+          # A published tag never moves. The thing at that name is the thing that
+          # was tested and shipped, and moving it means two people holding
+          # "v0.1.1" can have different binaries with the same version - and the
+          # next time something is wrong, nobody can tell which build is in front
+          # of them. So the question is the version, not the tip: if it is
+          # already out, this run says so and publishes nothing.
+          if existing=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url --jq .url 2>/dev/null); then
+            from=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '.object.sha[0:7]' 2>/dev/null || echo "an earlier commit")
+            echo "$TAG is already published from $from; nothing published from ${GITHUB_SHA:0:7}"
+            echo "::warning title=Nothing published::$TAG is already published from $from; nothing published from ${GITHUB_SHA:0:7}"
+            {
+              echo "### Nothing published"
+              echo ""
+              echo "$TAG is already published from $from, so this run built the installer and stood on no release. A published tag does not move: bump the app's version to ship a new build."
+              echo ""
+              echo "Already out: $existing"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
             --title "Onceover $VERSION" \
             --notes-file "$NOTES" \
