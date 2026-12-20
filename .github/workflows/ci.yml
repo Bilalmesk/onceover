@@ -34,6 +34,19 @@ jobs:
       # The harness reads the engine's answers and decides what they mean. It is
       # tested here, against the shapes a real answer takes, so a run cannot die
       # on the shape of an answer while the work is still going.
+      # A version that cannot be stamped is a build that cannot say which build
+      # it is: this app shipped one, because the stamp was on a constant and a
+      # linker flag on a constant is silently ignored. Built with a made-up
+      # number, the binary has to say it.
+      - name: the version can be stamped into the build
+        run: |
+          go build -ldflags "-X main.version=9.9.9" -o /tmp/stamped ./cmd/onceover
+          got=$(/tmp/stamped version)
+          echo "$got"
+          test "$got" = "onceover 9.9.9" || { echo "the stamp did not reach the binary"; exit 1; }
+          go build -o /tmp/plain ./cmd/onceover
+          /tmp/plain version
+
       - name: the harness understands the engine's answers
         run: |
           python3 scripts/engine.py selftest
@@ -122,6 +135,19 @@ jobs:
         run: ./scripts/fetch-webview2.ps1 -OutDir .
 
       # The same harness test on Windows, with the interpreter the step uses.
+      # A version that cannot be stamped is a build that cannot say which build
+      # it is: this app shipped one, because the stamp was on a constant and a
+      # linker flag on a constant is silently ignored. Built with a made-up
+      # number, the binary has to say it.
+      - name: the version can be stamped into the build
+        run: |
+          go build -ldflags "-X main.version=9.9.9" -o /tmp/stamped ./cmd/onceover
+          got=$(/tmp/stamped version)
+          echo "$got"
+          test "$got" = "onceover 9.9.9" || { echo "the stamp did not reach the binary"; exit 1; }
+          go build -o /tmp/plain ./cmd/onceover
+          /tmp/plain version
+
       - name: the harness understands the engine's answers
         shell: pwsh
         run: |
@@ -393,6 +419,12 @@ jobs:
             throw "the clip is not the take the log describes (clipcheck.py exited $LASTEXITCODE)"
           }
 
+          # A video of steps is still while a step happens. The clip this
+          # replaced moved in 96% of its frames; the measure here is the same on
+          # both, so the number can be compared rather than argued about.
+          python scripts/stillness.py (Join-Path $out "clip.mp4") --min 70
+          if ($LASTEXITCODE -ne 0) { throw "the clip is not mostly still (stillness.py exited $LASTEXITCODE)" }
+
           # The guide carries when the take happened, not when the build ran. A
           # date a unit or a timezone out fails here rather than in a picture.
           $guide = Get-Content (Join-Path $out "guide.html") -Raw
@@ -430,6 +462,9 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
       - uses: actions/download-artifact@v4
         with:
           name: windows-selftest
@@ -463,11 +498,21 @@ jobs:
           # The release is deleted and made again on every build, so the tag,
           # the notes and the binary always belong to the same commit. An asset
           # overwritten under an old tag is a release that lies about what it is.
-          gh release delete v0.1.0 --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag 2>/dev/null || true
-          gh release create v0.1.0 --repo "$GITHUB_REPOSITORY" \
-            --title "Onceover 0.1.0" \
-            --notes-file docs/release-notes-0.1.0.md \
+          # The tag comes from the app's own version, so the release cannot be
+          # called one thing while the binary says another.
+          VERSION=$(go run ./cmd/onceover version | awk '{print $2}')
+          case "$VERSION" in
+            [0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "the app's version is '$VERSION', which is not a version"; exit 1 ;;
+          esac
+          TAG="v$VERSION"
+          NOTES="docs/release-notes-$VERSION.md"
+          if [ ! -f "$NOTES" ]; then echo "no release notes at $NOTES"; exit 1; fi
+          gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --title "Onceover $VERSION" \
+            --notes-file "$NOTES" \
             Onceover-Setup.exe
-          echo "published ${GITHUB_SHA:0:7} with $got"
-          gh release view v0.1.0 --repo "$GITHUB_REPOSITORY" --json url,assets \
+          echo "published ${GITHUB_SHA:0:7} as $TAG with $got"
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url,assets \
             -q '"the installer is at " + .url, (.assets[] | "  " + .name + "  " + (.size|tostring) + " bytes")'

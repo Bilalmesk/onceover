@@ -16,9 +16,11 @@ import (
 	"github.com/Bilalmesk/onceover/internal/demo"
 	"github.com/Bilalmesk/onceover/internal/guide"
 	"github.com/Bilalmesk/onceover/internal/logline"
+	"github.com/Bilalmesk/onceover/internal/model"
 	"github.com/Bilalmesk/onceover/internal/project"
 	"github.com/Bilalmesk/onceover/internal/redact"
 	"github.com/Bilalmesk/onceover/internal/render"
+	"github.com/Bilalmesk/onceover/internal/stepcut"
 	"github.com/Bilalmesk/onceover/internal/timeline"
 )
 
@@ -90,20 +92,51 @@ func buildTake(dir string, o buildOptions) (int, error) {
 		return 0, err
 	}
 	o.report("reading the capture", 0, 0)
-	// A clip begins with the task. The capture begins when the encoder starts,
-	// and whatever is on screen then - a terminal, a desktop, our own window on
-	// its way out - is not part of what the guide teaches.
-	from := firstTaskMs(p) - 250
+	// The video is made of steps, so the timing of a step is decided here and
+	// used for both the trim and the shots: the clip begins on the whole window
+	// a beat before the first action, and each step holds its crop for the
+	// action and a moment after it.
+	stepOpt := stepcut.Options{Open: 480, Lead: 220, Tail: 700, PullBack: 260}
+	from := firstTaskMs(p) - float64(stepOpt.Open)
 	if from < 0 {
 		from = 0
 	}
 	tl := timeline.Build(p.Activity(), p.DurationMs(), timeline.Options{From: from})
 	if !o.Quiet && from > 0 {
-		fmt.Printf("clip: begins at %.1fs, the first click\n", from/1000)
+		fmt.Printf("clip: begins at %.1fs, the whole window before the first click\n", from/1000)
 	}
 	cam := camera.Build(p.Events, p.Take.Width, p.Take.Height, p.DurationMs(), camera.Options{})
 	if !o.Quiet {
 		fmt.Printf("timeline: %.1fs -> %.1fs (cut %.1fs)\n", tl.Duration/1000, tl.Total/1000, tl.Cut/1000)
+	}
+
+	// The steps come before the clip now, because the clip is made of them.
+	if o.Title == "" {
+		o.Title = titleFromEvents(p)
+	}
+	if !o.NoOCR {
+		if _, err := exec.LookPath("tesseract"); err != nil {
+			o.report("no tesseract on this machine: steps will be labelled generically", 0, 0)
+		}
+	}
+	steps, err := guide.Derive(p, cam, tl, guide.Options{
+		OCR: !o.NoOCR, RTL: o.RTL, Title: o.Title, AppName: o.App,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("guide: %w", err)
+	}
+	if err := guide.SaveSteps(p, steps); err != nil {
+		return 0, fmt.Errorf("steps: %w", err)
+	}
+	shots := stepcut.Build(stepActions(steps, p.Events), p.Take.Width, p.Take.Height, stepOpt)
+	if !o.Quiet && len(shots) > 0 {
+		held := 0
+		for _, sh := range shots {
+			if sh.Step > 0 {
+				held++
+			}
+		}
+		fmt.Printf("video: %d steps, %d shots, begins at %.1fs\n", held, len(shots), float64(stepcut.Start(shots))/1000)
 	}
 
 	if o.Only == "" || o.Only == "clip" {
@@ -116,6 +149,7 @@ func buildTake(dir string, o buildOptions) (int, error) {
 		// capture look like a piece of work rather than a screen recording, not
 		// to waste a quarter of the frame. A big window still gets 1080p.
 		ro.W, ro.H = clipSize(p.Take.Width, p.Take.Height)
+		ro.Shots, ro.StepTotal = shots, len(steps)
 		cx, cy, cw, ch := render.CardGeometry(p.Take.Width, p.Take.Height, ro.W, ro.H, 30)
 		// Printed whether the build is quiet or not. The run reads this line to
 		// check the clip against the take, and a fact a check depends on cannot
@@ -131,35 +165,6 @@ func buildTake(dir string, o buildOptions) (int, error) {
 		}
 	}
 
-	// A guide is named after what it teaches. If the caller did not name it, the
-	// name comes from the window that was being used, which is what a person
-	// would say: "How to use Notepad", not "How to take-20261220-083455".
-	if o.Title == "" {
-		o.Title = titleFromEvents(p)
-	}
-
-	// A guide's step titles come from reading the control's name off the screen.
-	// Without the reader, every click is labelled "Click here", which is not a
-	// guide - so say which it will be, in the log, rather than let it look fine.
-	if !o.NoOCR {
-		if _, err := exec.LookPath("tesseract"); err != nil {
-			o.report("no tesseract on this machine: steps will be labelled generically", 0, 0)
-		}
-	}
-
-	var steps []guide.Step
-	if o.Only == "" || o.Only == "guide" || o.Only == "demo" {
-		o.report("writing the guide", 0, 0)
-		steps, err = guide.Derive(p, cam, tl, guide.Options{
-			OCR: !o.NoOCR, RTL: o.RTL, Title: o.Title, AppName: o.App,
-		})
-		if err != nil {
-			return 0, fmt.Errorf("guide: %w", err)
-		}
-		if err := guide.SaveSteps(p, steps); err != nil {
-			return 0, fmt.Errorf("steps: %w", err)
-		}
-	}
 	if o.Only == "" || o.Only == "guide" {
 		if err := guide.HTML(p, steps, guide.Options{RTL: o.RTL, Title: o.Title, AppName: o.App}, p.Out("guide.html")); err != nil {
 			return 0, fmt.Errorf("guide html: %w", err)
@@ -193,6 +198,51 @@ func clipSize(vw, vh int) (int, int) {
 	cw &^= 1
 	ch &^= 1
 	return cw + 2*pad, ch + 2*pad
+}
+
+// stepActions is what the video needs to know about each step: when it starts,
+// when the action ends, where the pointer was and, when the accessibility tree
+// knew it, the control's own rectangle to frame it by.
+func stepActions(steps []guide.Step, evs []model.Event) []stepcut.Action {
+	out := make([]stepcut.Action, 0, len(steps))
+	for i, st := range steps {
+		end := st.T + 120
+		next := st.T + 4000
+		if i+1 < len(steps) {
+			next = steps[i+1].T
+		}
+		for _, e := range evs {
+			if e.T <= st.T || e.T > next {
+				continue
+			}
+			if e.Type != "key" && e.Type != "type" {
+				continue
+			}
+			if absInt(e.X-st.Click[0]) > 8 || absInt(e.Y-st.Click[1]) > 8 {
+				continue
+			}
+			if e.T > end {
+				end = e.T
+			}
+		}
+		if end > next {
+			end = next
+		}
+		a := stepcut.Action{N: st.N, Title: st.Title, From: st.T, To: end,
+			X: st.Click[0], Y: st.Click[1]}
+		if st.Control[2] > 0 {
+			a.Rect = st.Control
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
 }
 
 // verifySourceSize decodes one frame of the capture and compares its size with

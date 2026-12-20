@@ -2,8 +2,9 @@
 
 Record a task once on screen. Get three things out of it, with no editing:
 
-- a **clip** worth watching: the screen in a rounded card, the camera pushing in on
-  the action, a clean pointer, clicks that pulse, and the waiting cut out;
+- a **video of the steps**: one still shot of what you touched, captioned with the
+  step's number and name, the whole window for a beat between steps, and the
+  waiting cut out. It holds still while you work and moves only when it travels;
 - a **guide**: one step per action, each with a screenshot cropped to the control,
   the control outlined, and a line of text read off the screen;
 - a **walkthrough**: the same steps as a clickable page, where clicking the
@@ -17,12 +18,13 @@ Everything runs on the machine. No account, no upload, no model, no key.
 | --- | --- | --- |
 | Capture (Linux, Xvfb framebuffer) | **proven** | `demo/run-demo.sh` records a real 1600x900 display for 26 s |
 | Event stream (clicks, moves, typing) | **proven** on Linux via the demo driver | `demo/drive.py`, `events.jsonl` |
-| Camera path (zoom, glide, clamp) | **proven** | `internal/camera` tests + frames inspected |
+| A video made of steps, not a moving camera | **proven** | the clip is one held shot per step with the whole window between them (`internal/stepcut` tests), and the finished file is measured: 86% of its frames are still, against 71% for the camera clip it replaced, and 96% of that one's frames moved at all. `scripts/stillness.py` is the measure and the run fails under 70% |
+| The window knows which build it is | **proven** | the version is stamped from one variable, the page reads it from the engine and shows it, and the page check fails if the two disagree; a build with `-X main.version=9.9.9` prints `onceover 9.9.9`, which is the check that the stamp reaches the binary at all |
 | Clip render (card, shadow, pointer, pulse) | **proven** | `out/clip.mp4`, frames checked by eye |
 | Idle compression | **proven** | `internal/timeline` tests, 26 s -> 15.7 s on the demo |
 | Guide (crop, outline, label, blur) | **proven** | `out/guide.html`, screenshots checked |
 | Walkthrough | **proven** | `out/demo.html` |
-| Redaction of typed fields | **proven** | step 3 of the demo guide is blurred |
+| Blurring a field the recorder marks private | **engine only, nothing marks one** | the engine blurs a field in the clip and in the pictures when an event carries the flag, and the demo driver sets that flag by hand; nothing in the app sets it - no key, no menu, no password-box detection - so a take of a form records the form. This is the same sentence the site and the release notes carry |
 | Typed text from keystrokes on Windows | **unproven, with a fallback** | the hook fires, and `ToUnicode` decoded nothing on a hosted runner (run 50533807586). The recorder now falls back to the key's own character (letters, digits, space, punctuation) when the layout cannot answer, so a step says `Type "INVOICE 4821"` instead of saying nothing; no run has shown it yet |
 | Typed text read back off the field | **proven on Linux** | with the keystroke text stripped from the events, the guide still says `Type "Acme Studios"` |
 | Capture on Windows (GDI BitBlt) | **proven** | run 50533807586: a real 1024x768 desktop captured at 10 fps |
@@ -35,14 +37,14 @@ Everything runs on the machine. No account, no upload, no model, no key.
 | WebView2's DevTools console as a diagnostic | **unproven** | `GetDevToolsProtocolEventReceiver` for `Log.entryAdded` fails with `0x802a000c`, so the console capture subscribes to nothing. Kept because it costs nothing; it is not evidence |
 | The page, in a real browser, on every push | **proven** | `scripts/pagecheck.mjs` in the linux job: the page loads, runs and reports where its Record button is |
 | Step labels from the control's own name, not from pixels | **proven** | the take's guide reads `Click "Text Editor"`, `Click "Edit"`, `Click "Search with Bing... Ctrl+E"` - names the application reported in its accessibility tree, with no optical reader involved |
-| A take cut to the window the task happened in | **proven locally, not yet on Windows** | `internal/capture` tests: a 1024x768 capture cut to a 700x500 window, the frames re-cut, the events moved into the new origin, and a guide built from the result (`out/guide/step-02.png` is the window, not the desktop) |
-| The take is the window and nothing else | **proven locally, not yet on Windows** | the cut rounds inwards to even pixels, so nothing behind the window can come along at its edge: a take is at most one pixel a side smaller than the window as drawn, which is the trade the reveal notes make (`internal/capture`: 47,40 686x493 drawn, 48,40 684x492 cut) |
-| Clicks in the app's own window are not steps | **proven locally, not yet on Windows** | `internal/capture` tests: a click marked `drop` never becomes a step, so stopping a recording cannot appear in it |
-| The app out of the way while recording | **unproven** | the window minimises before the first frame and returns when the take ends; no run has shown it yet |
-| Stopping with a key instead of a click | **unproven** | `Ctrl+Alt+S`, read from the same keyboard hook; no run has shown it yet |
+| A take cut to the window the task happened in | **proven** | run 50609151620: the take is the window at 686x492 inside a 1600x900 desktop, the clip is 746x552 around it, and the step pictures carry no desktop at their edges. `internal/capture` tests cover the frames, the events and the guide built from the result | `internal/capture` tests: a 1024x768 capture cut to a 700x500 window, the frames re-cut, the events moved into the new origin, and a guide built from the result (`out/guide/step-02.png` is the window, not the desktop) |
+| The take is the window and nothing else | **proven** | run 50609151620, and the cut rounds inwards to even pixels so nothing behind the window can come along at its edge: a take is at most one pixel a side smaller than the window as drawn (`internal/capture`: 47,40 686x493 drawn, 48,40 684x492 cut) | the cut rounds inwards to even pixels, so nothing behind the window can come along at its edge: a take is at most one pixel a side smaller than the window as drawn, which is the trade the reveal notes make (`internal/capture`: 47,40 686x493 drawn, 48,40 684x492 cut) |
+| Clicks in the app's own window are not steps | **proven** | run 50609151620: the stop click never became a step, and `internal/capture` covers the drop rule | `internal/capture` tests: a click marked `drop` never becomes a step, so stopping a recording cannot appear in it |
+| The app out of the way while recording | **proven** | run 50605397091: the window minimised before the first frame, so no frame of the take has the app over the task |
+| Stopping with a key instead of a click | **proven** | run 50604771393: `tray: recording notice shown, Ctrl+Alt+S stops it`, and the take ended there rather than on a click |
 | A notice in the notification area while recording | **proven** | run 50604771393: `tray: recording notice shown, Ctrl+Alt+S stops it`, so a recording is never stoppable only by memory |
 | The app's own icon on the window and in the notification area | **unproven** | drawn from one PNG at 32 and 16 pixels through `CreateIconFromResourceEx`; no run has shown it yet |
-| The mark on the shortcuts the installer writes | **unproven** | the installer writes `onceover.ico` beside the app and points both shortcuts and the uninstall entry at it; the CI checks the file and the shortcut's `IconLocation` |
+| The mark on the shortcuts the installer writes | **proven** | every run: the install step asserts that `onceover.ico` exists beside the app and that the desktop shortcut's `IconLocation` points at it, and the job fails when either stops being true |
 | The guide and the walkthrough opening inside the window | **proven in a browser, not yet in WebView2** | `ui/app.html` frames them and plays the clip in its own player; the page check runs in Chrome on every push |
 
 The Windows job in `.github/workflows/ci.yml` builds, vets, tests, records a real

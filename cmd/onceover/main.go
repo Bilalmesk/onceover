@@ -9,7 +9,11 @@ import (
 	"time"
 )
 
-const version = "0.1.0"
+// version is the one place the app's version is written. It is a variable, not
+// a constant, so -X can stamp it: a linker flag on a constant is silently
+// ignored, which is how this app shipped a build that could not say which
+// build it was. The release tag is read from this same value.
+var version = "0.1.1"
 
 func main() {
 	if len(os.Args) < 2 {

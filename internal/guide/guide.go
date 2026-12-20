@@ -36,9 +36,13 @@ type Step struct {
 	Image  string // file name inside the guide folder
 	Click  [2]int
 	Crop   [4]int // x,y,w,h in source pixels
-	Target [4]int // the outlined control, in crop pixels
-	Plain  string // the same picture without the outline, for the walkthrough
-	Hot    [4]float64
+	// Control is the rectangle of the thing that was clicked, in source pixels,
+	// when the accessibility tree or the field knew it. It is what a video
+	// frames a step by; Crop is what the picture shows, which is wider.
+	Control [4]int
+	Target  [4]int // the outlined control, in crop pixels
+	Plain   string // the same picture without the outline, for the walkthrough
+	Hot     [4]float64
 }
 
 // Options tune the guide.
@@ -160,6 +164,12 @@ func Derive(p *project.Project, cam *camera.Cam, tl *timeline.Map, o Options) ([
 		}
 		crop := image.Rect(x0, y0, x0+cw, y0+ch)
 		st.Crop = [4]int{x0, y0, cw, ch}
+		switch {
+		case len(a.rect) == 4 && a.rect[2] > 0:
+			st.Control = [4]int{a.rect[0], a.rect[1], a.rect[2], a.rect[3]}
+		case len(a.field) == 4 && a.field[2] > 0:
+			st.Control = [4]int{a.field[0], a.field[1], a.field[2], a.field[3]}
+		}
 
 		shotImg := cropRGBA(frame, crop)
 

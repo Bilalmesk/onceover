@@ -26,6 +26,7 @@ import (
 	"github.com/Bilalmesk/onceover/internal/camera"
 	"github.com/Bilalmesk/onceover/internal/project"
 	"github.com/Bilalmesk/onceover/internal/redact"
+	"github.com/Bilalmesk/onceover/internal/stepcut"
 	"github.com/Bilalmesk/onceover/internal/timeline"
 )
 
@@ -49,6 +50,12 @@ type Options struct {
 	OnStage func(stage string)
 	// Ctx, when set, stops the render between frames.
 	Ctx context.Context
+	// Shots, when set, is the video as steps: one held crop per action and the
+	// whole window between them. It replaces the camera, because a step is what
+	// a person follows and a camera that reframes constantly is tiring.
+	Shots []stepcut.Shot
+	// StepTotal is how many steps the run has, for the caption's counter.
+	StepTotal int
 }
 
 // Defaults fills in a good look.
@@ -113,6 +120,30 @@ func CardGeometry(srcW, srcH, outW, outH, pad int) (x, y, w, h int) {
 	w &^= 1
 	x = (outW - w) / 2
 	return x, pad, w, h
+}
+
+// shotRect is where the frame looks for one step: the shot's own crop, held
+// still, and eased back to the whole window over the last moments so the next
+// step cuts in from a full frame rather than from a close-up.
+func shotRect(sh stepcut.Shot, tSrc float64, vw, vh int) camera.Rect {
+	r := camera.Rect{X: float64(sh.Rect[0]), Y: float64(sh.Rect[1]),
+		W: float64(sh.Rect[2]), H: float64(sh.Rect[3])}
+	if sh.Step == 0 {
+		return camera.Rect{X: 0, Y: 0, W: float64(vw), H: float64(vh)}
+	}
+	const pull = 260.0
+	left := float64(sh.To) - tSrc
+	if left >= pull {
+		return r
+	}
+	k := smoothstep((pull - left) / pull)
+	whole := camera.Rect{X: 0, Y: 0, W: float64(vw), H: float64(vh)}
+	return camera.Rect{
+		X: r.X + (whole.X-r.X)*k,
+		Y: r.Y + (whole.Y-r.Y)*k,
+		W: r.W + (whole.W-r.W)*k,
+		H: r.H + (whole.H-r.H)*k,
+	}
 }
 
 // OpenWideMs is how long the clip shows the whole window before the camera
@@ -213,6 +244,22 @@ func Clip(p *project.Project, cam *camera.Cam, tl *timeline.Map, spans []redact.
 	track := BuildTrack(p.Events, tl.Duration)
 	clicks := Clicks(p.Events)
 
+	// One caption per step, drawn once: the step's place in the run and what it
+	// says. A video watched at a third of its size has to stay readable, so the
+	// type size comes from the card, not from the output.
+	captions := map[int]*image.RGBA{}
+	if len(opt.Shots) > 0 {
+		for _, sh := range opt.Shots {
+			if sh.Step == 0 {
+				continue
+			}
+			if _, ok := captions[sh.Step]; ok {
+				continue
+			}
+			captions[sh.Step] = captionImage(sh.Step, opt.StepTotal, sh.Title, cardW, cardH)
+		}
+	}
+
 	totalFrames := int(math.Ceil(tl.Total / (1000 / float64(opt.FPS))))
 
 	for i := 0; i < totalFrames; i++ {
@@ -252,7 +299,19 @@ func Clip(p *project.Project, cam *camera.Cam, tl *timeline.Map, spans []redact.
 			redact.Blur(cur, spans, tSrc, opt.BlurRadius)
 		}
 
-		rect := openWide(cam.At(tSrc), tOut, vw, vh)
+		var rect camera.Rect
+		var shot stepcut.Shot
+		haveShot := false
+		if len(opt.Shots) > 0 {
+			shot, haveShot = stepcut.At(opt.Shots, int64(tSrc))
+			if haveShot {
+				rect = shotRect(shot, tSrc, vw, vh)
+			} else {
+				rect = camera.Rect{X: 0, Y: 0, W: float64(vw), H: float64(vh)}
+			}
+		} else {
+			rect = openWide(cam.At(tSrc), tOut, vw, vh)
+		}
 		var scaled *image.RGBA
 		if lastScaled != nil && math.Abs(rect.X-lastRect.X) < 0.4 && math.Abs(rect.Y-lastRect.Y) < 0.4 &&
 			math.Abs(rect.W-lastRect.W) < 0.4 && math.Abs(rect.H-lastRect.H) < 0.4 {
@@ -295,6 +354,15 @@ func Clip(p *project.Project, cam *camera.Cam, tl *timeline.Map, spans []redact.
 				rcy := (float64(c.Y) - rect.Y) / rect.H * float64(cardH)
 				prog := math.Max(0, d) / 520
 				drawPulse(canvas, card.Min.X+int(rcx), card.Min.Y+int(rcy), prog)
+			}
+		}
+
+		// The step's caption, on the card, after the pointer so it is never
+		// hidden by it.
+		if haveShot && shot.Step > 0 {
+			if cap := captions[shot.Step]; cap != nil {
+				margin := int(float64(cardH) * 0.045)
+				blendOver(canvas, image.Pt(card.Min.X+margin, card.Min.Y+cardH-margin-cap.Bounds().Dy()), cap)
 			}
 		}
 

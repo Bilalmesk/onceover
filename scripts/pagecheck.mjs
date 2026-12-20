@@ -101,11 +101,36 @@ async function main() {
     throw new Error(fetched ? 'the page never reported its button' : 'the browser never loaded the page');
   }
 
+  // The window has to know which build it is, and say the same thing the
+  // engine does. A stale or invented number here is how a person ends up unable
+  // to tell whether they have the new build.
+  const about = await get('/api/about');
+  const want = about.body && about.body.version;
+  if (!want) throw new Error('the engine did not say which version it is');
+  // The page reports its version on its own request, which can land a moment
+  // after the button position that ended the wait above.
+  let shown = said.find((r) => r.startsWith('about: version '));
+  for (let i = 0; i < 12 && !shown; i++) {
+    await sleep(250);
+    try {
+      const l = await get('/api/log');
+      if (l.status === 200 && l.body) {
+        log = l.body;
+        shown = (log.pageReports || []).find((r) => r.startsWith('about: version '));
+      }
+    } catch (_) { /* keep waiting */ }
+  }
+  if (!shown) throw new Error('the page never reported a version (engine says ' + want + ')');
+  if (shown.trim() !== 'about: version ' + want) {
+    throw new Error('the page says "' + shown.trim() + '", the engine says ' + want);
+  }
+
   const inside = pos.x >= 0 && pos.y >= 0 && pos.x + pos.w <= 1000 && pos.y + pos.h <= 700;
   console.log(`PASS: the page said Record is at ${pos.x},${pos.y} ${pos.w}x${pos.h}` +
     (inside ? ' (inside a 1000x700 window)' : ' (outside the window - the click would miss)'));
+  console.log('the window is Onceover ' + want + ', the same version the engine reports');
   console.log('assets served: ' + JSON.stringify(assets));
-  for (const r of said) console.log('the page reported: ' + r);
+  for (const r of (log.pageReports || [])) console.log('the page reported: ' + r);
   if (!inside) throw new Error('the button is not inside the window');
 }
 

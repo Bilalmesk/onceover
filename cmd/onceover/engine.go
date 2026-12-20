@@ -42,6 +42,15 @@ func newEngine(root, token string) *engine {
 }
 
 func (e *engine) routes(mux *http.ServeMux) {
+	// What the window shows about itself. A person checking whether they have
+	// the new build should not have to read a filename.
+	mux.HandleFunc("/api/about", func(w http.ResponseWriter, r *http.Request) {
+		if !e.authed(w, r) {
+			return
+		}
+		writeJSON(w, map[string]any{"name": "Onceover", "version": version})
+	})
+
 	mux.HandleFunc("/api/status", func(w http.ResponseWriter, r *http.Request) {
 		if !e.authed(w, r) {
 			return

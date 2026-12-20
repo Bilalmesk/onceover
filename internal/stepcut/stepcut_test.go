@@ -1,0 +1,135 @@
+package stepcut
+
+import (
+	"math"
+	"testing"
+)
+
+const vw, vh = 1600, 900
+
+func actions() []Action {
+	return []Action{
+		{N: 1, Title: `Click "New invoice"`, From: 1000, To: 1600, X: 1495, Y: 90, Rect: [4]int{1431, 70, 129, 40}},
+		{N: 2, Title: `Type "Acme Studios"`, From: 3000, To: 4200, X: 591, Y: 275, Rect: [4]int{321, 255, 540, 40}},
+		{N: 3, Title: `Click "Save"`, From: 9000, To: 9400, X: 1454, Y: 820, Rect: [4]int{1390, 800, 140, 40}},
+	}
+}
+
+// The shots have to tile the time: no gap, no overlap, in order. A renderer
+// that looks a frame up must always find exactly one.
+func TestShotsTileTheTime(t *testing.T) {
+	shots := Build(actions(), vw, vh, Options{})
+	if len(shots) < 5 {
+		t.Fatalf("expected context and step shots, got %d: %+v", len(shots), shots)
+	}
+	for i := 1; i < len(shots); i++ {
+		if shots[i].From != shots[i-1].To {
+			t.Fatalf("shot %d starts at %d, the one before ends at %d", i, shots[i].From, shots[i-1].To)
+		}
+	}
+	if shots[0].Step != 0 {
+		t.Fatalf("the video should open on context, not on a step: %+v", shots[0])
+	}
+	for _, s := range shots {
+		if s.To <= s.From {
+			t.Fatalf("empty shot %+v", s)
+		}
+	}
+}
+
+// A step is still: its crop does not change across the shot, and it is not the
+// whole frame unless the whole frame is the only honest framing.
+func TestAStepIsOneHeldCrop(t *testing.T) {
+	shots := Build(actions(), vw, vh, Options{})
+	step := 0
+	for _, s := range shots {
+		if s.Step == 0 {
+			if s.Rect != [4]int{0, 0, vw, vh} {
+				t.Fatalf("context shot is not the whole frame: %+v", s)
+			}
+			continue
+		}
+		step++
+		if s.Rect[2] >= vw || s.Rect[3] >= vh {
+			t.Fatalf("step %d was not framed at all: %+v", s.Step, s.Rect)
+		}
+		if s.Title == "" {
+			t.Fatalf("step %d has no title to caption", s.Step)
+		}
+	}
+	if step != len(actions()) {
+		t.Fatalf("%d step shots for %d actions", step, len(actions()))
+	}
+}
+
+// A shot never runs into the next action: the next step must not be shown
+// inside the previous step's frame.
+func TestAShotStopsBeforeTheNextStep(t *testing.T) {
+	acts := actions()
+	acts[1].From = 1900 // closer than the tail would like
+	shots := Build(acts, vw, vh, Options{})
+	for i, s := range shots {
+		if s.Step == 0 {
+			continue
+		}
+		for j := i + 1; j < len(shots); j++ {
+			if shots[j].Step == 0 {
+				continue
+			}
+			if shots[j].From < s.To {
+				t.Fatalf("step %d runs to %d, step %d starts at %d", s.Step, s.To, shots[j].Step, shots[j].From)
+			}
+			break
+		}
+	}
+}
+
+// The crop is the frame's own shape, inside the frame, and never tighter than
+// the zoom limit: a stretched or over-zoomed step looks like a mistake.
+func TestTheCropIsAFrameShapedWindowInsideTheFrame(t *testing.T) {
+	for _, a := range actions() {
+		r := Crop(a, vw, vh, Options{})
+		x, y, w, h := r[0], r[1], r[2], r[3]
+		if x < 0 || y < 0 || x+w > vw || y+h > vh {
+			t.Fatalf("%v is outside the %dx%d frame", r, vw, vh)
+		}
+		if got, want := float64(w)/float64(h), float64(vw)/float64(vh); math.Abs(got-want) > 0.02 {
+			t.Fatalf("%v has aspect %.3f, the frame is %.3f", r, got, want)
+		}
+		if float64(vw)/float64(w) > 2.2+0.01 {
+			t.Fatalf("%v zooms %.2fx, past the limit", r, float64(vw)/float64(w))
+		}
+	}
+	// A control at the very edge still gives a window inside the frame.
+	edge := Action{N: 1, From: 0, To: 500, X: 1590, Y: 890, Rect: [4]int{1500, 860, 100, 40}}
+	r := Crop(edge, vw, vh, Options{})
+	if r[0]+r[2] > vw || r[1]+r[3] > vh {
+		t.Fatalf("an edge control framed outside the frame: %v", r)
+	}
+}
+
+// A click with no control rectangle still gets a sensible frame around the
+// pointer, because the optical path and the demo have no tree to ask.
+func TestAPointerAloneStillFrames(t *testing.T) {
+	a := Action{N: 1, From: 0, To: 400, X: 800, Y: 450}
+	r := Crop(a, vw, vh, Options{})
+	if r[2] <= 0 || r[3] <= 0 || r[2] >= vw {
+		t.Fatalf("a pointer alone framed nothing: %v", r)
+	}
+	if a.X < r[0] || a.X > r[0]+r[2] || a.Y < r[1] || a.Y > r[1]+r[3] {
+		t.Fatalf("the pointer %d,%d is outside its own frame %v", a.X, a.Y, r)
+	}
+}
+
+func TestAtFindsTheShotCoveringTheMoment(t *testing.T) {
+	shots := Build(actions(), vw, vh, Options{})
+	for _, s := range shots {
+		got, ok := At(shots, s.From)
+		if !ok || got != s {
+			t.Fatalf("at %d: got %+v (%v), want %+v", s.From, got, ok, s)
+		}
+	}
+	if _, ok := At(shots, shots[len(shots)-1].To+1); ok {
+		t.Fatal("a moment past the last shot found one")
+	}
+}

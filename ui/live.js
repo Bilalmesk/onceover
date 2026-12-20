@@ -302,5 +302,25 @@
   start();
   document.addEventListener('DOMContentLoaded', start);
 
+  // Which build this is. Read from the engine rather than written into the
+  // page, so the window cannot claim a version the binary is not.
+  async function about() {
+    try {
+      const r = await fetch('/api/about?token=' + encodeURIComponent(token));
+      if (!r.ok) return;
+      const a = await r.json();
+      window.__ocVersion = a.version;
+      const el = document.getElementById('ver');
+      if (el && a.version) el.textContent = (a.name || 'Onceover') + ' ' + a.version;
+      // Said out loud as well as shown: the page check compares this with the
+      // version the engine reports, so a window that shows a stale number is a
+      // red job rather than a surprise.
+      reportProblem('about', 'version ' + a.version);
+    } catch (e) {
+      console.warn('no version from the engine:', e.message);
+    }
+  }
+  about();
+
   refresh().catch((e) => console.warn('engine not reachable:', e.message));
 })();
