@@ -98,10 +98,14 @@ func cmdUI(args []string) {
 
 	defer func() { _ = os.RemoveAll(profile) }()
 
+	tok := ""
+	if i := strings.Index(url, "token="); i >= 0 {
+		tok = url[i+len("token="):]
+	}
 	err = window.Run(window.Options{
 		Title: "Onceover", URL: url,
 		Width: *width, Height: *height, UserData: profile, Ready: ready,
-		EarlyScript: earlyScript,
+		EarlyScript: strings.Replace(earlyScript, "__OC_TOKEN__", tok, 1),
 	})
 	if err != nil {
 		fatal("window: " + err.Error())
@@ -118,7 +122,12 @@ func cmdUI(args []string) {
 // first, so it hears both, and it says so to the engine.
 const earlyScript = `
 (function () {
+  // The token comes in with the script, so nothing in this page depends on the
+  // query string surviving the navigation.
+  var injected = '__OC_TOKEN__';
+  window.__ocToken = injected;
   function token() {
+    if (injected) return injected;
     try { return new URLSearchParams(location.search).get('token') || ''; } catch (e) { return ''; }
   }
   function post(kind, msg) {
@@ -183,10 +192,15 @@ func proveFlow(url, dir string) (string, error) {
 	// it is, whether it has a body, and whether the button exists.
 	for _, q := range []struct{ name, js string }{
 		{"href", "location.href"},
+		{"search", "location.search"},
 		{"readyState", "document.readyState"},
 		{"bodyLength", "document.body ? document.body.innerHTML.length : -1"},
 		{"recordButton", "!!document.querySelector('.rec')"},
+		{"onclick", "typeof (document.querySelector('.rec') || {}).onclick"},
 		{"scripts", "document.scripts ? document.scripts.length : -1"},
+		{"scriptSrcs", "JSON.stringify([].map.call(document.scripts, function (s) { return s.src || ('inline:' + s.textContent.length); }))"},
+		{"counters", "typeof window.__ocCounts"},
+		{"bodyHead", "document.body ? document.body.innerHTML.slice(0, 120).replace(/\\s+/g, ' ') : 'none'"},
 	} {
 		out, err := window.Eval(q.js, 5*time.Second)
 		if err != nil {

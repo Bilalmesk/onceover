@@ -2,7 +2,10 @@
 // which case there is no engine to ask and the demo take in the markup stays
 // on screen; nothing here invents a take that is not on disk.
 (() => {
-  const token = new URLSearchParams(location.search).get('token');
+  // The window injects the token before any of this runs, so a navigation that
+  // loses its query string cannot leave the page silently inert.
+  const token = (typeof window.__ocToken === 'string' && window.__ocToken)
+    || new URLSearchParams(location.search).get('token');
   if (!token) return; // opened as a file: the static demo stands
 
   const $ = (s) => document.querySelector(s);
@@ -93,7 +96,7 @@
   }
 
   // ---- recording -------------------------------------------------------
-  const rec = $('.rec');
+  let rec = null;
   let timer = null;
 
   function setRecording(on, seconds) {
@@ -137,12 +140,20 @@
       body: JSON.stringify({x: b.x, y: b.y, w: b.width, h: b.height}),
     }).catch(() => {});
   }
-  reportRect();
-  window.addEventListener('load', reportRect);
   window.addEventListener('resize', reportRect);
-  setInterval(reportRect, 1000);
 
-  if (rec) {
+  // Wiring happens when the document is ready, not when this file happens to be
+  // parsed. If the script ever runs before the button exists, binding at parse
+  // time leaves the button dead and the page silent, which looks exactly like a
+  // click that missed.
+  function start() {
+    rec = document.querySelector('.rec');
+    reportRect();
+    setInterval(reportRect, 1000);
+    if (!rec) {
+      reportProblem('page', 'there is no Record button in this page');
+      return;
+    }
     rec.onclick = async () => {
       try {
         const s = await call('/api/status');
@@ -176,6 +187,12 @@
         if (timer) { clearInterval(timer); timer = null; }
       }
     };
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', start);
+  } else {
+    start();
   }
 
   refresh().catch((e) => console.warn('engine not reachable:', e.message));
