@@ -122,6 +122,10 @@ $recPlain = Record $pPlain[0] $pPlain[1] "acme" "record-plain"
 $formTop = $form.Bounds.Y + 10
 $formMiddle = $form.Bounds.X + [int]($form.Bounds.Width / 2)
 $recSecret = Record $pSecret[0] $pSecret[1] "hunter2" "record-secret" "$formMiddle,$formTop"
+# And a run typed where there is no field at all: the button takes the focus,
+# and a button is not a control anyone types into. Neither tree can say what
+# the text went into, so it is withheld rather than recorded.
+$recButton = Record $pButton[0] $pButton[1] "hunter2" "record-button"
 
 $form.Close()
 [System.Windows.Forms.Application]::DoEvents()
@@ -142,6 +146,18 @@ if ($recPlain.Typed -notmatch 'sensitive=false') {
 }
 if ($recPlain.Typed -notmatch 'acme') {
   throw "a typing run into a plain box lost its text: $($recPlain.Typed)"
+}
+if ($recSecret.Typed -notmatch 'because="password"') {
+  throw "a password run does not say why it was withheld: $($recSecret.Typed)"
+}
+if ($recButton.Typed -notmatch 'sensitive=true') {
+  throw "a run typed where there is no field was recorded instead of withheld: $($recButton.Typed)"
+}
+if ($recButton.Typed -notmatch 'because="no-control"') {
+  throw "a withheld run does not say it was withheld for want of a control: $($recButton.Typed)"
+}
+if ($recButton.Typed -notmatch '^type "":') {
+  throw "a run typed where there is no field kept its text: $($recButton.Typed)"
 }
 $winFormsBy = if ($askSecret.Msaa -match 'protected=true') { "MSAA" } else { "UI Automation" }
 Write-Host "a Win32 password box is seen as private by $winFormsBy"

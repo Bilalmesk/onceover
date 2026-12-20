@@ -144,6 +144,9 @@ func describeEvent(e model.Event) string {
 			out += " field=none"
 		}
 		out += fmt.Sprintf(" sensitive=%t", e.Sens)
+		if e.SensWhy != "" {
+			out += fmt.Sprintf(" because=%q", e.SensWhy)
+		}
 	}
 	return out
 }

@@ -157,6 +157,8 @@ type treeAnswer struct {
 	// a password box. It is the one fact in a take that must be acted on
 	// rather than written down.
 	sens bool
+	// why is which of the reasons made the run private, so a report can say it.
+	why string
 }
 
 var (
@@ -768,9 +770,14 @@ func (r *Recorder) answer(q nameQuery) {
 	// the newer one names what WinUI, WPF and Chromium report, and only one of
 	// them may know that a field holds a password.
 	var ans treeAnswer
+	named := false
 	if q.focus {
 		if c, ok := window.Focused(); ok {
 			ans = treeAnswer{name: c.Name, rect: c.Rect, sens: c.Password}
+			if ans.sens {
+				ans.why = "password"
+			}
+			named = c.IsTextField()
 			// The two trees report "private" in different ways and either one
 			// may be the only one that has it: a password box drawn by a
 			// browser's renderer can be IsPassword to UI Automation and nothing
@@ -789,12 +796,29 @@ func (r *Recorder) answer(q nameQuery) {
 				if ans.rect == [4]int{} {
 					ans.rect = at.Rect
 				}
+				if !ans.sens && at.Password {
+					ans.sens = true
+					ans.why = "password"
+				}
+				named = named || at.IsTextField()
 			}
 		}
 	}
 	if ans.name == "" && ans.rect == [4]int{} && !ans.sens {
 		c := window.Inspect(q.x, q.y)
 		ans = treeAnswer{name: c.Name, rect: c.Rect, sens: c.Password}
+		if ans.sens {
+			ans.why = "password"
+		}
+		named = named || c.IsTextField()
+	}
+	if q.field && !ans.sens && !named {
+		// Neither tree named a control a person could have typed into. What
+		// they typed is not recorded, because the one case this cannot afford
+		// to get wrong is a field that had not been named yet - a page whose
+		// accessibility tree is still coming up looks exactly like this.
+		ans.sens = true
+		ans.why = "no-control"
 	}
 
 	r.mu.Lock()
@@ -841,6 +865,7 @@ func (r *Recorder) applyTreeAnswer(e *model.Event, a treeAnswer) {
 	}
 	if a.sens && e.Type == "type" {
 		e.Sens = true
+		e.SensWhy = a.why
 		e.Text = ""
 	}
 }

@@ -166,6 +166,16 @@ func Focused() (Control, bool) {
 	}, true
 }
 
+// IsTextField reports whether either tree says this is a control a person types
+// into, rather than a window, a pane or a document that happens to be under the
+// pointer. It is the test that decides whether text may be recorded at all:
+// anything else is withheld, because the cost of withholding a harmless value
+// is a missing label, and the cost of recording a password cannot be undone.
+func (c Control) IsTextField() bool {
+	const uiaEdit = 50004 // UIA_EditControlTypeId
+	return c.UIAType == uiaEdit || c.MSAARole == roleSystemText
+}
+
 // Inspect asks both interfaces about the control at a screen point. Each runs
 // on its own thread: MSAA wants an apartment-threaded one, UI Automation a
 // multi-threaded one, and one thread cannot be both.

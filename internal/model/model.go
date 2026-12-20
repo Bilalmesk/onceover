@@ -26,6 +26,12 @@ type Event struct {
 	Text   string `json:"text,omitempty"`   // typed run
 	Title  string `json:"title,omitempty"`  // foreground window title
 	Sens   bool   `json:"sensitive,omitempty"`
+	// SensWhy says which of the reasons made a run private, so a report can
+	// say why a step has no text instead of leaving a person to guess:
+	// "password" when a tree said the field holds private text, "no-control"
+	// when neither tree named a control a person could have typed into, and the
+	// text was withheld rather than risk it being a password.
+	SensWhy string `json:"sensitive_because,omitempty"`
 	// Field is the rectangle of the field the text went into: x,y,w,h in
 	// capture pixels - the pixels of the frame that was captured, with (0,0) at
 	// its top-left, before any zoom and before any scaling. It is not
