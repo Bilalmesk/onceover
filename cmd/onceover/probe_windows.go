@@ -38,6 +38,15 @@ func cmdProbe(args []string) {
 	// probe that did not do the same would report rectangles the recorder would
 	// never see.
 	window.MakeDPIAware()
+	// The space every rectangle below is in, said once and at the top, because a
+	// rectangle is only meaningful next to the DPI the process thinks it is
+	// drawing at - and a proof that does not say which space it measured in is
+	// a proof that silently weakens on exactly the machines where it matters.
+	if a, dpi, err := window.DPIAt(0, 0); err == nil {
+		fmt.Printf("dpi process=%s monitor=%d\n", a, dpi)
+	} else {
+		fmt.Printf("dpi unknown: %v\n", err)
+	}
 
 	if *ask != "" {
 		x, y, err := parsePoint(*ask)
@@ -45,13 +54,6 @@ func cmdProbe(args []string) {
 			fatal("probe: " + err.Error())
 		}
 		c := window.Inspect(x, y)
-		// The space both answers are in, printed with them: a rectangle is only
-		// meaningful next to the DPI the process thinks it is drawing at.
-		if a, dpi, err := window.DPIAt(x, y); err == nil {
-			fmt.Printf("ask %d,%d: dpi process=%s monitor=%d\n", x, y, a, dpi)
-		} else {
-			fmt.Printf("ask %d,%d: dpi unknown: %v\n", x, y, err)
-		}
 		// Both interfaces, on their own lines, in a shape a script can match:
 		// which one answered and what it said are the whole point of asking.
 		fmt.Printf("ask %d,%d: msaa name=%q role=%d state=0x%08x protected=%t ok=%t\n",
