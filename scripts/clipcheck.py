@@ -21,9 +21,12 @@ What it checks, in the order a person would:
 
 import argparse
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 
 MARGIN = 30  # the build's pad: render.CardGeometry's default
 
@@ -114,12 +117,36 @@ def yavg(args):
     return float(m[-1]) if m else None
 
 
+def mean_luma(path, vf):
+    """Mean luma over everything the filter chain emits, exactly.
+
+    Every frame is scaled to a single grey pixel and the pixels are averaged
+    here, so the answer is the mean of what was asked for and nothing else.
+    The version this replaced read the *last* YAVG out of ffmpeg's log, which
+    is frame 1 when the graph emits two frames and the whole clip when it emits
+    a hundred: the same check meant two different things on two machines, and
+    the label said neither.
+    """
+    r = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-vf", vf,
+                        "-f", "rawvideo", "-"], capture_output=True)
+    out = r.stdout or b""
+    if not out:
+        return None
+    return sum(out) / len(out)
+
+
 def card_mean(clip, card, frame=None):
+    """Mean luma of the card: over the whole clip, or over one frame.
+
+    "The card" means every frame unless a frame is named - that is what the
+    name says, and a clip that goes wrong halfway is only caught by the whole
+    thing.
+    """
     cw, ch, cx, cy = card
-    vf = "crop=%d:%d:%d:%d,signalstats,metadata=print:file=-" % (cw, ch, cx, cy)
+    vf = "crop=%d:%d:%d:%d,scale=1:1,format=gray" % (cw, ch, cx, cy)
     if frame is not None:
         vf = "select=eq(n\\,%d),%s" % (frame, vf)
-    return yavg([clip, vf])
+    return mean_luma(clip, vf)
 
 
 def outside_mean(clip, card, frame, size):
@@ -173,6 +200,34 @@ SELFTEST_CASES = [
 
 def selftest():
     bad = 0
+    # The card mean has to mean what its name says. A clip with a known-dark
+    # opening and a bright remainder must read bright over the whole clip and
+    # dark on frame 0; the version this replaced read frame 1 on CI and the
+    # whole clip locally, so it passed both ways and described neither.
+    if shutil.which("ffmpeg"):
+        d = tempfile.mkdtemp(prefix="clipcheck-")
+        try:
+            clip = os.path.join(d, "two.mp4")
+            subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi",
+                            "-i", "color=c=black:s=160x90:r=10:d=1",
+                            "-f", "lavfi", "-i", "color=c=white:s=160x90:r=10:d=2",
+                            "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0",
+                            "-pix_fmt", "yuv420p", clip], check=True)
+            whole = card_mean(clip, (160, 90, 0, 0))
+            first = card_mean(clip, (160, 90, 0, 0), frame=0)
+            # Between the two, not either one: a whole-clip mean of a one-second
+            # black and two-second white clip is 170, and a function that
+            # returned a single frame would give 0 or 255.
+            ok = (whole is not None and first is not None
+                  and 120 < whole < 220 and first < 20)
+            bad += 0 if ok else 1
+            print("%s %-46s %s" % ("ok  " if ok else "WRONG",
+                                   "the card mean is the whole clip, not a frame",
+                                   "whole %.1f, frame 0 %.1f" % (whole or -1, first if first is not None else -1)))
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+    else:
+        print("skip the card mean is the whole clip, not a frame   no ffmpeg")
     for name, text, want in SELFTEST_CASES:
         got = parse_log(text)
         ok = got == want
