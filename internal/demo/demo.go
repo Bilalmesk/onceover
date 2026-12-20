@@ -51,9 +51,19 @@ func HTML(p *project.Project, steps []guide.Step, o guide.Options, outPath strin
 	if title == "" {
 		title = "Walkthrough"
 	}
+	// The walkthrough is a single file a person can send. The pictures are
+	// already inside it; the clip was the one thing left behind as a sibling,
+	// which meant the file arrived and the playback did not. It goes in too,
+	// unless it is big enough that the page would stop opening anywhere - then
+	// the sibling reference stays and the folder still works.
 	clip := ""
-	if _, err := os.Stat(p.Out("clip.mp4")); err == nil {
-		clip = "clip.mp4"
+	if b, err := os.ReadFile(p.Out("clip.mp4")); err == nil {
+		const budget = 24 << 20
+		if len(b) <= budget {
+			clip = "data:video/mp4;base64," + base64.StdEncoding.EncodeToString(b)
+		} else {
+			clip = "clip.mp4"
+		}
 	}
 
 	var b strings.Builder

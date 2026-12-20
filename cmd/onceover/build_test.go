@@ -78,6 +78,22 @@ func TestGuideCarriesTheTakesOwnDate(t *testing.T) {
 	if strings.Contains(string(html), "1970") {
 		t.Fatalf("the guide printed a zero date: %s", dateIn(string(html)))
 	}
+	// The Markdown is written by the same build, from the same steps, and it is
+	// the copy a person pastes somewhere else - so it carries the date too, and
+	// it names the pictures it links.
+	md, err := os.ReadFile(filepath.Join(dir, "out", "guide.md"))
+	if err != nil {
+		t.Fatalf("the build wrote no guide.md: %v", err)
+	}
+	text := string(md)
+	for _, want := range []string{"5 March 2024", "guide/step-01.png", "**"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("the markdown is missing %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "1970") {
+		t.Fatalf("the markdown printed a zero date:\n%s", text)
+	}
 }
 
 // dateIn pulls the meta line out of a guide so a failure shows what it said.
