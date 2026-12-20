@@ -116,22 +116,19 @@ func buildTake(dir string, o buildOptions) (int, error) {
 	// stays at the event time used as a video time, which cuts later than the
 	// window appeared: the conservative answer, and the one that cannot
 	// reintroduce somebody else's screen.
-	off, cerr := clock.Measure(p.Source(), front)
-	if cerr != nil {
-		fmt.Println("clock:", cerr)
-	}
-	if off != 0 {
-		// One frame past the midpoint of the change, not on it: the frame the
-		// measurement lands on is the one where the picture is half the window
-		// and half what was there before, and a clip that opens on a blend is
-		// the same promise as the console, one frame wide.
-		frame := int64(40)
-		if p.Take.FPS > 0 {
-			frame = 1000 / int64(p.Take.FPS)
+	// A source that is present and cannot be read is a defect in this code, not
+	// information: 0.1.2 printed "the source frames are not a shape this can
+	// read", carried on with no correction, and shipped a feature that did
+	// nothing. So it stops the build. The legitimate "nothing to measure" case
+	// is different and is handled inside Measure, which returns no error when
+	// there is simply no window change to find.
+	var off int64
+	if front > 0 {
+		measured, cerr := clock.Measure(p.Source(), front)
+		if cerr != nil {
+			return 0, fmt.Errorf("clock: %w", cerr)
 		}
-		if floor := front - off + frame; floor > 0 {
-			stepOpt.WindowFrom = floor
-		}
+		off = measured
 	}
 	if off != 0 && !o.Quiet {
 		fmt.Printf("clock: the video is %.1fs behind the events; every step's moment moved back by that much\n", float64(off)/1000)

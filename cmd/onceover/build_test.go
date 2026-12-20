@@ -197,3 +197,43 @@ func TestShotsLandOnTheActionWhenTheVideoClockIsBehind(t *testing.T) {
 		t.Fatalf("the first shot starts at %d, want near the action at 1200", shots[0].From)
 	}
 }
+
+// A source the clock cannot read stops the build. 0.1.2 printed "the source
+// frames are not a shape this can read" and shipped anyway, so a feature that
+// did nothing went out as if it worked; the sentence was treated as
+// information. It is a failure, and this is the path where the video is fine
+// for everything else and the measurement still cannot be taken.
+func TestABuildFailsWhenTheClockCannotBeRead(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("no ffmpeg on this machine")
+	}
+	dir := t.TempDir()
+	start := time.Date(2024, time.March, 5, 12, 0, 0, 0, time.UTC)
+	take := model.Take{Name: "short", Width: 320, Height: 240, FPS: 10, DurationM: 6000,
+		Start: start.UnixMilli()}
+	b, _ := json.Marshal(take)
+	if err := os.WriteFile(filepath.Join(dir, "take.json"), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A real one-second video, and a window that comes to the front five
+	// seconds later: the measurement's window holds no frames at all.
+	if out, err := exec.Command("ffmpeg", "-y", "-v", "error", "-f", "lavfi",
+		"-i", "testsrc=size=320x240:rate=10", "-frames:v", "10", "-pix_fmt", "yuv420p",
+		filepath.Join(dir, "source.mp4")).CombinedOutput(); err != nil {
+		t.Fatalf("making a capture: %v: %s", err, out)
+	}
+	evs := []model.Event{
+		{T: start.UnixMilli() + 5000, Type: "focus", Title: "Some window"},
+		{T: start.UnixMilli() + 5100, Type: "click", X: 10, Y: 10, Button: 1},
+	}
+	if err := model.SaveEvents(filepath.Join(dir, "events.jsonl"), evs); err != nil {
+		t.Fatal(err)
+	}
+	_, err := buildTake(dir, buildOptions{Quiet: true, NoOCR: true, Only: "clip"})
+	if err == nil {
+		t.Fatal("a build whose clock could not be read succeeded")
+	}
+	if !strings.Contains(err.Error(), "clock:") {
+		t.Fatalf("the failure does not say it was the clock: %v", err)
+	}
+}
