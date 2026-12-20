@@ -69,6 +69,14 @@ func engineMux(root, uiDir, tok string) http.Handler {
 		if r.URL.Query().Get("token") == tok {
 			return true
 		}
+		// The window shows the guide and the walkthrough inside itself, as
+		// pages of the app. A page inside a frame asks for its own pictures and
+		// its own links with no query string on them, so the token the page was
+		// opened with is kept in a cookie for exactly those requests: same
+		// origin, same run, and it dies with the process.
+		if c, err := r.Cookie("oc"); err == nil && c.Value == tok {
+			return true
+		}
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return false
 	}
@@ -140,6 +148,10 @@ func engineMux(root, uiDir, tok string) http.Handler {
 				}
 				w.Header().Set("Content-Type", "text/html; charset=utf-8")
 				w.Header().Set("Content-Length", fmt.Sprint(len(body)))
+				http.SetCookie(w, &http.Cookie{
+					Name: "oc", Value: tok, Path: "/",
+					HttpOnly: true, SameSite: http.SameSiteStrictMode,
+				})
 				_, _ = w.Write(body)
 			})).ServeHTTP(w, r)
 			return
@@ -209,8 +221,11 @@ func (l *reqLog) add(line string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.all = append(l.all, line)
-	if len(l.all) > 60 {
-		l.all = l.all[len(l.all)-60:]
+	// A check that polls the engine while it waits for the page would otherwise
+	// push the page's own requests out of this list and make an empty list look
+	// like a page that was never fetched.
+	if len(l.all) > 240 {
+		l.all = l.all[len(l.all)-240:]
 	}
 }
 

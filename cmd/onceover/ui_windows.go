@@ -506,16 +506,17 @@ func proveFlow(url, dir, uiDir string) (string, error) {
 	if take == "" {
 		return startedBy, errors.New("the build finished but the engine does not know the take's name")
 	}
-	// What the take is of. A take of the whole desktop with a small window in it
-	// is a screen recording; a take of the window the task happened in is a
-	// guide. This says which one came out.
+	// Two facts and no conclusion: the size of the take, and the size of the
+	// window the task was done in, printed by the driver above. Whether they
+	// agree is a check's job - a line that states a conclusion it has not
+	// compared is how a red run reads as green in a log.
 	if b, err := os.ReadFile(filepath.Join(dir, take, "take.json")); err == nil {
 		var t struct {
 			Width  int `json:"width"`
 			Height int `json:"height"`
 		}
 		if json.Unmarshal(b, &t) == nil {
-			fmt.Printf("prove: the take is %dx%d (the window the task happened in)\n", t.Width, t.Height)
+			fmt.Printf("prove: the take is %dx%d\n", t.Width, t.Height)
 		}
 	}
 	out := filepath.Join(dir, take, "out")
@@ -756,7 +757,7 @@ func doRealTask() error {
 			x, y, w, h = r[0], r[1], r[2], r[3]
 		}
 	}
-	fmt.Printf("prove: Notepad at %d,%d %dx%d\n", x, y, w, h)
+	fmt.Printf("prove: the task window is at %d,%d %dx%d\n", x, y, w, h)
 
 	// A click in the text area puts Notepad in front and gives it the keyboard.
 	events.ClickScreen(x+w/2, y+h/2)

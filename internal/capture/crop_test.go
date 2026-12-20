@@ -36,11 +36,7 @@ func TestCropTakeCutsTheTaskAndDropsClicksOutside(t *testing.T) {
 		{T: 1300, Type: "click", X: 300, Y: 220, Button: 1, Name: "Taskbar"},
 		{T: 1400, Type: "type", X: 60, Y: 60, Text: "hi"},
 	}
-	if err := model.SaveEvents(filepath.Join(dir, "events.jsonl"), evs); err != nil {
-		t.Fatal(err)
-	}
-
-	region, err := CropTake(dir, CropOptions{Region: [4]int{40, 30, 200, 150}})
+	region, err := CropTake(dir, CropOptions{Region: [4]int{40, 30, 200, 150}}, evs)
 	if err != nil {
 		t.Fatal(err)
 	}

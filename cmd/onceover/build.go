@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"github.com/Bilalmesk/onceover/internal/camera"
@@ -53,6 +54,15 @@ func buildTake(dir string, o buildOptions) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	// A build starts only over a take whose events are on disk and not empty.
+	// This is the cheap, deterministic check for the failure that cost a Windows
+	// run: a take whose events were never written. Everything below reads them,
+	// and a stage that fails deep inside is a worse way to find out.
+	if len(p.Events) == 0 && o.Only != "clip" {
+		return 0, fmt.Errorf("the take has no events (%s is empty), so there are no steps to build",
+			filepath.Join(dir, "events.jsonl"))
+	}
+
 	if !o.Quiet {
 		fmt.Printf("take: %dx%d %dfps %.1fs, %d events\n", p.Take.Width, p.Take.Height,
 			p.Take.FPS, p.DurationMs()/1000, len(p.Events))

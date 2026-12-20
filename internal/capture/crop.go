@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 
 	"github.com/Bilalmesk/onceover/internal/model"
 )
@@ -29,25 +30,29 @@ type CropOptions struct {
 // into the new origin. Events that fall outside are dropped, because a click
 // that is not in the picture is not a step in the picture.
 //
+// The events are passed in rather than read back off disk: the recorder still
+// holds them when it asks for this, and a function that reads a file the caller
+// was supposed to have written is a function that fails on a missing write
+// instead of doing its job.
+//
 // It returns the region actually applied, which is the requested one clamped to
 // the capture and made even for the encoder.
-func CropTake(dir string, o CropOptions) ([4]int, error) {
+func CropTake(dir string, o CropOptions, evs []model.Event) ([4]int, error) {
 	var none [4]int
-	take, evs, err := readTake(dir)
+	take, err := readTake(dir)
 	if err != nil {
 		return none, err
 	}
 	region, keep := clampRegion(o.Region, take.Width, take.Height)
 
-	evs, changed := shiftEvents(evs, region, keep)
+	evs = shiftEvents(evs, region, keep)
 
+	// The events are written here whatever else happens, because this is where
+	// they are put on disk: a take whose events are missing is a take the build
+	// cannot start.
 	if !keep {
-		// Nothing to cut, but the events still have to lose the clicks that were
-		// not part of the task.
-		if changed {
-			if err := model.SaveEvents(filepath.Join(dir, "events.jsonl"), evs); err != nil {
-				return none, err
-			}
+		if err := model.SaveEvents(filepath.Join(dir, "events.jsonl"), evs); err != nil {
+			return none, err
 		}
 		return none, nil
 	}
@@ -85,23 +90,19 @@ func CropTake(dir string, o CropOptions) ([4]int, error) {
 	return region, nil
 }
 
-func readTake(dir string) (*model.Take, []model.Event, error) {
+func readTake(dir string) (*model.Take, error) {
 	b, err := os.ReadFile(filepath.Join(dir, "take.json"))
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	var t model.Take
 	if err := json.Unmarshal(b, &t); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if t.Width <= 0 || t.Height <= 0 {
-		return nil, nil, errors.New("take.json has no frame size")
+		return nil, errors.New("take.json has no frame size")
 	}
-	evs, err := model.LoadEvents(filepath.Join(dir, "events.jsonl"))
-	if err != nil {
-		return nil, nil, err
-	}
-	return &t, evs, nil
+	return &t, nil
 }
 
 // clampRegion trims a requested region to the capture and makes it even, which
@@ -145,32 +146,25 @@ func clampRegion(r [4]int, w, h int) ([4]int, bool) {
 }
 
 // shiftEvents moves events into the region's own coordinates and drops the ones
-// that are not in the picture. It reports whether anything changed, so a take
-// with nothing to cut and nothing to drop is not rewritten.
-func shiftEvents(evs []model.Event, region [4]int, keep bool) ([]model.Event, bool) {
+// that are not in the picture.
+func shiftEvents(evs []model.Event, region [4]int, keep bool) []model.Event {
 	ox, oy := 0, 0
 	w, h := 0, 0
 	if keep {
 		ox, oy, w, h = region[0], region[1], region[2], region[3]
 	}
 	out := make([]model.Event, 0, len(evs))
-	changed := false
 	for _, e := range evs {
 		// A click in the app's own window is the operator stopping the
 		// recording, not part of the task.
 		if e.Drop {
-			changed = true
 			continue
 		}
 		switch e.Type {
 		case "click", "move", "scroll", "drag":
 			x, y := e.X-ox, e.Y-oy
 			if keep && (x < 0 || y < 0 || x >= w || y >= h) {
-				changed = true
 				continue
-			}
-			if x != e.X || y != e.Y {
-				changed = true
 			}
 			e.X, e.Y = x, y
 		case "type", "key":
@@ -183,22 +177,17 @@ func shiftEvents(evs []model.Event, region [4]int, keep bool) ([]model.Event, bo
 				x = clampInt(x, 0, w-1)
 				y = clampInt(y, 0, h-1)
 			}
-			if x != e.X || y != e.Y {
-				changed = true
-			}
 			e.X, e.Y = x, y
 		}
 		if len(e.Rect) == 4 && (ox != 0 || oy != 0) {
 			e.Rect = []int{e.Rect[0] - ox, e.Rect[1] - oy, e.Rect[2], e.Rect[3]}
-			changed = true
 		}
 		if len(e.Field) == 4 && (ox != 0 || oy != 0) {
 			e.Field = []int{e.Field[0] - ox, e.Field[1] - oy, e.Field[2], e.Field[3]}
-			changed = true
 		}
 		out = append(out, e)
 	}
-	return out, changed
+	return out
 }
 
 func clampInt(v, lo, hi int) int {
@@ -209,6 +198,23 @@ func clampInt(v, lo, hi int) int {
 		return hi
 	}
 	return v
+}
+
+// contentsOf lists a directory, so a message about it names what is actually
+// there instead of only what is not.
+func contentsOf(dir string) string {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return "unreadable: " + err.Error()
+	}
+	if len(ents) == 0 {
+		return "empty"
+	}
+	names := make([]string, 0, len(ents))
+	for _, e := range ents {
+		names = append(names, e.Name())
+	}
+	return "it has " + strings.Join(names, ", ")
 }
 
 // ffmpegTool finds the ffmpeg a build would use: beside the executable first,

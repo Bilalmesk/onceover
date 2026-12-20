@@ -59,34 +59,53 @@ async function cleanup() {
 }
 
 async function main() {
+  // Two failures look identical from here and are not the same: a browser that
+  // never asked for the page, and a page that loaded and did not run. So the
+  // first wait is for the request the browser makes, and only then for what the
+  // page says about itself. The page is served with its script inline, so it
+  // makes no asset requests of its own - an empty asset list means nothing
+  // either way now.
+  let fetched = false;
   let pos = null;
-  for (let i = 0; i < 60 && !pos; i++) {
+  let chromeExit = null;
+  chrome.on('exit', (code, signal) => { chromeExit = { code, signal }; });
+
+  const deadline = Date.now() + 60000;
+  let log = { requests: [], pageReports: [] };
+  while (Date.now() < deadline) {
     await sleep(250);
     try {
+      const l = await get('/api/log');
+      if (l.status === 200 && l.body) log = l.body;
+    } catch (_) { /* the engine is not up yet */ }
+    if (!fetched && (log.requests || []).some((r) => r.startsWith('GET / '))) fetched = true;
+    if (!fetched) continue;
+    try {
       const { status, body } = await get('/api/uipos');
-      if (status === 200 && body && body.w > 0 && body.h > 0) pos = body;
-    } catch (_) { /* the page has not run yet */ }
+      if (status === 200 && body && body.w > 0 && body.h > 0) { pos = body; break; }
+    } catch (_) { /* the page has not reported yet */ }
   }
 
-  // What the page asked for, so a failure names a missing asset instead of
-  // only saying that nothing arrived.
-  let log = { requests: [], pageReports: [] };
-  try { log = (await get('/api/log')).body || log; } catch (_) { /* nothing to report */ }
   const assets = (log.requests || []).filter((l) => !l.includes('/api/'));
+  const said = log.pageReports || [];
 
   if (!pos) {
-    console.error('FAIL: the page never said where its Record button is');
+    console.error(fetched
+      ? 'FAIL: the browser loaded the page, and the page never said where its Record button is'
+      : 'FAIL: the browser never asked for the page at all');
+    console.error('requests the engine answered: ' + JSON.stringify(log.requests || []));
     console.error('assets requested: ' + JSON.stringify(assets));
-    for (const r of log.pageReports || []) console.error('the page reported: ' + r);
-    if (chromeErr.trim()) console.error('browser said: ' + chromeErr.trim().split('\n').slice(-3).join(' | '));
-    throw new Error('nothing was posted');
+    for (const r of said) console.error('the page reported: ' + r);
+    if (chromeExit) console.error('the browser exited: ' + JSON.stringify(chromeExit));
+    if (chromeErr.trim()) console.error('browser said: ' + chromeErr.trim().split('\n').slice(-5).join(' | '));
+    throw new Error(fetched ? 'the page never reported its button' : 'the browser never loaded the page');
   }
 
   const inside = pos.x >= 0 && pos.y >= 0 && pos.x + pos.w <= 1000 && pos.y + pos.h <= 700;
   console.log(`PASS: the page said Record is at ${pos.x},${pos.y} ${pos.w}x${pos.h}` +
     (inside ? ' (inside a 1000x700 window)' : ' (outside the window - the click would miss)'));
   console.log('assets served: ' + JSON.stringify(assets));
-  for (const r of log.pageReports || []) console.log('the page reported: ' + r);
+  for (const r of said) console.log('the page reported: ' + r);
   if (!inside) throw new Error('the button is not inside the window');
 }
 

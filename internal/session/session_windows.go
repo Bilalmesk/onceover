@@ -63,11 +63,16 @@ func (s *Session) Stop() (*model.Take, error) {
 	// is not known until they start working in it. By now it is: the artifact
 	// should be of that window, not of the wallpaper and the taskbar around it.
 	region, found := targetWindow(evs)
-	cut, cerr := capture.CropTake(s.dir, capture.CropOptions{Region: region})
+	// The events go in as they came out of the recorder. Reading them back off
+	// disk here is how a missing write became a take with no crop: the file the
+	// cut looked for had never been created, because this is where it would have
+	// been created.
+	cut, cerr := capture.CropTake(s.dir, capture.CropOptions{Region: region}, evs)
 	switch {
 	case cerr != nil:
-		// A take that could not be cut is still a take. Losing it here would be
-		// the worse failure.
+		// A take that could not be cut is still a take: its events are written
+		// unshifted so the build has something to work from. Losing the take
+		// here would be the worse failure.
 		fmt.Printf("crop: could not cut the take to the window: %v\n", cerr)
 		if err := model.SaveEvents(filepath.Join(s.dir, "events.jsonl"), evs); err != nil {
 			return nil, err

@@ -31,11 +31,18 @@ jobs:
           if [ -z "$url" ]; then echo "no engine url"; cat /tmp/serve.log; exit 1; fi
           node scripts/pagecheck.mjs "$url"
           node scripts/inlinecheck.mjs "$url"
+      - name: the engine's log, when the page check failed
+        if: failure()
+        run: cat /tmp/serve.log || true
       # Every string a person can read, in both languages, in one file: the
       # Arabic is written by the agent that built the app and reviewed by the
       # person who will use it, in one sitting. Generated, so it cannot drift.
       - name: the strings for review
         run: node scripts/strings.mjs --check
+      # One drawing, two copies: the page is served ui/icon.png, the binary
+      # carries internal/icon/icon.png. Two copies drift, so they are compared.
+      - name: the icon is one drawing
+        run: cmp ui/icon.png internal/icon/icon.png && echo "ui/icon.png and internal/icon/icon.png are the same file"
 
   # The Windows layer is the part Linux cannot prove: screen capture through
   # GDI, and the low-level mouse and keyboard hooks. This job does not accept
@@ -252,6 +259,13 @@ jobs:
             if (-not (Test-Path (Join-Path $out $f))) { throw "the window's build is missing $f" }
           }
           $clip = Get-Item (Join-Path $out "clip.mp4")
+          # What the take produced goes into the artifact before anything is
+          # asserted about it: a check that fails must not take the evidence
+          # with it, and a take nobody can open cannot be judged.
+          New-Item -ItemType Directory -Force "built-from-the-window" | Out-Null
+          Copy-Item -Recurse $out "built-from-the-window" -Force
+          Copy-Item (Join-Path $take.FullName "take.json") "built-from-the-window" -Force
+          Copy-Item (Join-Path $take.FullName "events.jsonl") "built-from-the-window" -Force
           if ($clip.Length -lt 20000) { throw "the window's clip is only $($clip.Length) bytes" }
 
           # The three things the artifact is judged on, checked rather than
@@ -275,7 +289,6 @@ jobs:
             }
           }
           Write-Host "the installed app recorded and built $($take.Name): clip $($clip.Length) bytes, $($steps.Count) named steps"
-          Copy-Item -Recurse $out "built-from-the-window" -Force
           & (Join-Path $target "uninstall.exe") --uninstall --silent
 
       - name: keep the evidence

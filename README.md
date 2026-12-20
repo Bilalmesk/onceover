@@ -39,6 +39,9 @@ Everything runs on the machine. No account, no upload, no model, no key.
 | Clicks in the app's own window are not steps | **proven locally, not yet on Windows** | `internal/capture` tests: a click marked `drop` never becomes a step, so stopping a recording cannot appear in it |
 | The app out of the way while recording | **unproven** | the window minimises before the first frame and returns when the take ends; no run has shown it yet |
 | Stopping with a key instead of a click | **unproven** | `Ctrl+Alt+S`, read from the same keyboard hook; no run has shown it yet |
+| A notice in the notification area while recording | **proven** | run 50604771393: `tray: recording notice shown, Ctrl+Alt+S stops it`, so a recording is never stoppable only by memory |
+| The app's own icon on the window and in the notification area | **unproven** | drawn from one PNG at 32 and 16 pixels through `CreateIconFromResourceEx`; no run has shown it yet |
+| The guide and the walkthrough opening inside the window | **proven in a browser, not yet in WebView2** | `ui/app.html` frames them and plays the clip in its own player; the page check runs in Chrome on every push |
 
 The Windows job in `.github/workflows/ci.yml` builds, vets, tests, records a real
 1024x768 desktop, opens the window, installs the app, records and builds a take,
