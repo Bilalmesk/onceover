@@ -23,6 +23,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows/registry"
+
+	"github.com/Bilalmesk/onceover/internal/icon"
 )
 
 //go:embed payload
@@ -91,6 +93,14 @@ func install(target string, desktopIcon bool) error {
 	if err := extract("payload", target); err != nil {
 		return err
 	}
+	// The icon the shortcuts point at. The app draws its own icon at runtime,
+	// but a shortcut and the uninstall entry take theirs from a file, so the
+	// installer writes one beside the app.
+	icoPath := filepath.Join(target, "onceover.ico")
+	if err := os.WriteFile(icoPath, icon.ICO(), 0o644); err != nil {
+		fmt.Println("warning: icon:", err)
+	}
+
 	// Takes live beside the app, so the first run has somewhere to record to.
 	if err := os.MkdirAll(filepath.Join(target, "takes"), 0o755); err != nil {
 		return err
@@ -178,9 +188,16 @@ func shortcut(target string) error {
 	lnk := filepath.Join(dir, appName+".lnk")
 	// WScript.Shell is the supported way to write a .lnk without a COM
 	// implementation of IShellLink in this binary.
+	return writeShortcut(lnk, target)
+}
+
+// writeShortcut writes a .lnk that points at the app and carries its icon: the
+// thing a person double-clicks should look like the app, even though the
+// executable has no icon resource of its own.
+func writeShortcut(lnk, target string) error {
 	script := fmt.Sprintf(
-		`$s=(New-Object -ComObject WScript.Shell).CreateShortcut('%s');$s.TargetPath='%s';$s.WorkingDirectory='%s';$s.Description='%s';$s.Save()`,
-		lnk, filepath.Join(target, exeName), target, appName)
+		`$s=(New-Object -ComObject WScript.Shell).CreateShortcut('%s');$s.TargetPath='%s';$s.WorkingDirectory='%s';$s.Description='%s';$s.IconLocation='%s,0';$s.Save()`,
+		lnk, filepath.Join(target, exeName), target, appName, filepath.Join(target, "onceover.ico"))
 	return exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", script).Run()
 }
 
@@ -197,11 +214,7 @@ func desktopShortcut(target string) error {
 			dir = filepath.Join(alt, "Desktop")
 		}
 	}
-	lnk := filepath.Join(dir, appName+".lnk")
-	script := fmt.Sprintf(
-		`$s=(New-Object -ComObject WScript.Shell).CreateShortcut('%s');$s.TargetPath='%s';$s.WorkingDirectory='%s';$s.Description='%s';$s.Save()`,
-		lnk, filepath.Join(target, exeName), target, appName)
-	return exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", script).Run()
+	return writeShortcut(filepath.Join(dir, appName+".lnk"), target)
 }
 
 func removeShortcut() {
@@ -224,11 +237,10 @@ func writeUninstallEntry(target string) error {
 		return err
 	}
 	defer k.Close()
-	exe := filepath.Join(target, exeName)
 	vals := map[string]string{
 		"DisplayName":     appName,
 		"DisplayVersion":  version,
-		"DisplayIcon":     exe,
+		"DisplayIcon":     filepath.Join(target, "onceover.ico"),
 		"Publisher":       "Bilal Meskine",
 		"InstallLocation": target,
 		"UninstallString": fmt.Sprintf(`"%s" --uninstall`, filepath.Join(target, uninstName)),

@@ -99,7 +99,9 @@
       vtitle.textContent = tr('theClip');
     } else {
       const f = document.createElement('iframe');
-      f.src = base + (kind === 'guide' ? 'guide.html' : 'demo.html') + q;
+      // The guide follows the app's theme while it is inside the app; opened on
+      // its own it stays a light document, which is what it is when shared.
+      f.src = base + (kind === 'guide' ? 'guide.html' + q + '&theme=dark' : 'demo.html' + q);
       f.title = kind;
       vbody.appendChild(f);
       vtitle.textContent = tr(kind === 'guide' ? 'theGuide' : 'theWalk');

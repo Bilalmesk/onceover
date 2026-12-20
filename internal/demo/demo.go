@@ -30,7 +30,14 @@ func HTML(p *project.Project, steps []guide.Step, o guide.Options, outPath strin
 	dir := p.Out("guide")
 	var data []stepJS
 	for _, s := range steps {
-		b, err := os.ReadFile(filepath.Join(dir, s.Image))
+		// The picture without the outline: the walkthrough's own dim and pulse
+		// are the highlight, and a second box around the same control reads as
+		// two selections instead of one.
+		img := s.Plain
+		if img == "" {
+			img = s.Image // a take built before the plain picture existed
+		}
+		b, err := os.ReadFile(filepath.Join(dir, img))
 		if err != nil {
 			return err
 		}
@@ -65,9 +72,9 @@ func HTML(p *project.Project, steps []guide.Step, o guide.Options, outPath strin
   .stage{position:relative;width:min(1100px,92vw);border-radius:16px;overflow:hidden;
     box-shadow:0 30px 80px rgba(0,0,0,.55);background:#111827}
   .stage img{display:block;width:100%;height:auto}
-  .hot{position:absolute;border:2px solid #818cf8;border-radius:10px;cursor:pointer;
-    box-shadow:0 0 0 9999px rgba(6,10,18,.55);transition:box-shadow .2s,border-color .2s}
-  .hot:hover{border-color:#c7d2fe;box-shadow:0 0 0 9999px rgba(6,10,18,.4)}
+  .hot{position:absolute;border-radius:10px;cursor:pointer;
+    box-shadow:0 0 0 9999px rgba(6,10,18,.58);transition:box-shadow .2s}
+  .hot:hover{box-shadow:0 0 0 9999px rgba(6,10,18,.42)}
   .hot::after{content:"";position:absolute;inset:-6px;border-radius:14px;
     animation:pulse 1.9s infinite;border:2px solid rgba(129,140,248,.55)}
   @keyframes pulse{0%{transform:scale(1);opacity:.9}70%{transform:scale(1.06);opacity:0}100%{opacity:0}}

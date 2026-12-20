@@ -4,8 +4,8 @@ The list the reveal needs: what a person will notice is missing, said out loud
 before he finds it. Kept in the repository so it moves with the code, and short
 enough to read out.
 
-Last updated: the commit that gives the app its own icon and shows the guide
-inside the window.
+Last updated: the commit that themes the guide inside the window and puts the
+mark on the shortcuts.
 
 ## Language
 
@@ -49,11 +49,11 @@ inside the window.
 
 - **The installer is not code-signed.** Windows will show its "unknown
   publisher" warning on the first run, and the person has to click through it.
-- **The icon is drawn at runtime, and only where the app is running.** The
-  window, the taskbar button and the notification area show the app's own mark,
-  but `onceover.exe` has no icon resource, so the file in Explorer and the
-  desktop shortcut still show the generic one until a resource is embedded at
-  build time.
+- **The executable has no icon resource.** The window, the taskbar button, the
+  notification area, the Start menu and desktop shortcuts all show the app's own
+  mark, but `onceover.exe` itself does not: opening the folder and looking at the
+  file shows the generic Windows icon. A resource needs a resource compiler at
+  build time; the shortcuts carry the mark from a file the installer writes.
 - **Takes cannot be deleted or renamed in the window.** They are directories on
   disk; the window lists them and opens their outputs.
 - **The guide and the walkthrough open inside the window, in a frame.** They are

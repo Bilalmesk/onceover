@@ -36,6 +36,7 @@ type Step struct {
 	Click  [2]int
 	Crop   [4]int // x,y,w,h in source pixels
 	Target [4]int // the outlined control, in crop pixels
+	Plain  string // the same picture without the outline, for the walkthrough
 	Hot    [4]float64
 }
 
@@ -229,6 +230,14 @@ func Derive(p *project.Project, cam *camera.Cam, tl *timeline.Map, o Options) ([
 			r := image.Rect(a.field[0]-x0-6, a.field[1]-y0-6, a.field[0]-x0+a.field[2]+6, a.field[1]-y0+a.field[3]+6)
 			blurRegion(shotImg, r.Inset(-4).Intersect(shotImg.Bounds()))
 		}
+		// The walkthrough gets the same picture without the outline and the
+		// badge: it draws its own highlight, and two boxes on one control read
+		// as two selections rather than one thing being pointed at.
+		plain := fmt.Sprintf("shot-%02d.png", i+1)
+		if err := render.SavePNG(filepath.Join(dir, plain), cloneRGBA(shotImg)); err != nil {
+			return nil, err
+		}
+
 		annotate(shotImg, target, i+1, o.Accent)
 
 		name := fmt.Sprintf("step-%02d.png", i+1)
@@ -236,9 +245,18 @@ func Derive(p *project.Project, cam *camera.Cam, tl *timeline.Map, o Options) ([
 			return nil, err
 		}
 		st.Image = name
+		st.Plain = plain
 		steps = append(steps, st)
 	}
 	return steps, nil
+}
+
+// cloneRGBA copies an image, so one of them can be annotated and the other
+// kept as it was captured.
+func cloneRGBA(src *image.RGBA) *image.RGBA {
+	dst := image.NewRGBA(src.Bounds())
+	copy(dst.Pix, src.Pix)
+	return dst
 }
 
 func cropRGBA(src *image.RGBA, r image.Rectangle) *image.RGBA {
@@ -491,15 +509,26 @@ func HTML(p *project.Project, steps []Step, o Options, outPath string) error {
 	if o.RTL {
 		rtl = ` dir="rtl"`
 	}
-	when := time.Unix(0, p.Take.Start*int64(time.Millisecond)).UTC().Format("2 January 2006")
+	// A take with no start time has no date, and "1 January 1970" at the top of
+	// a guide is a zero printed at a person. Nothing is better than that.
+	when := ""
+	if p.Take.Start > 0 {
+		when = time.Unix(0, p.Take.Start*int64(time.Millisecond)).Local().Format("2 January 2006")
+	}
 	b.WriteString(`<!doctype html>
 <html lang="en"` + rtl + `>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>` + esc(o.Title) + `</title>
+<script>try{if(new URLSearchParams(location.search).get('theme')==='dark'){document.documentElement.dataset.theme='dark';}}catch(e){}</script>
 <style>
-  :root{--ink:#0f172a;--muted:#64748b;--line:#e6ebf3;--accent:#4f46e5;--bg:#f7f8fb}
+  :root{--ink:#0f172a;--muted:#64748b;--line:#e6ebf3;--accent:#4f46e5;--bg:#f7f8fb;--fig:#ffffff}
+  /* Inside the app the guide follows the app: the window is dark, and a white
+     document in a dark frame looks like two programs again. Opened on its own
+     it stays a light document, which is what it is when it is shared. */
+  :root[data-theme="dark"]{color-scheme:dark;--ink:#e8eefc;--muted:#8b9bb4;--line:#1f2937;
+    --accent:#818cf8;--bg:#0b0f17;--fig:#0a0e16}
   *{box-sizing:border-box}
   body{margin:0;background:var(--bg);color:var(--ink);
     font-family:system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;
@@ -518,10 +547,11 @@ func HTML(p *project.Project, steps []Step, o Options, outPath string) error {
   .body{flex:1;min-width:0}
   h2{margin:3px 0 4px;font-size:18.5px;font-weight:650;letter-spacing:-.01em}
   .detail{color:var(--muted);font-size:14px;margin:0 0 14px}
-  figure{margin:0;border:1px solid var(--line);border-radius:14px;overflow:hidden;background:#fff;
+  figure{margin:0;border:1px solid var(--line);border-radius:14px;overflow:hidden;background:var(--fig);
     box-shadow:0 1px 2px rgba(15,23,42,.05),0 10px 30px rgba(15,23,42,.05)}
   img{display:block;width:100%;height:auto}
   footer{margin-top:56px;color:var(--muted);font-size:13px;border-top:1px solid var(--line);padding-top:20px}
+  :root[data-theme="dark"] figure{box-shadow:0 10px 30px rgba(0,0,0,.45)}
   @media print{body{background:#fff}.wrap{padding:0}figure{box-shadow:none}li{break-inside:avoid}}
 </style>
 </head>
@@ -529,7 +559,10 @@ func HTML(p *project.Project, steps []Step, o Options, outPath string) error {
 <header>
   <div class="kicker">` + esc(o.AppName) + `</div>
   <h1>` + esc(o.Title) + `</h1>
-  <div class="meta"><span>` + strconv.Itoa(len(steps)) + ` steps</span><span>` + when + `</span>`)
+  <div class="meta"><span>` + strconv.Itoa(len(steps)) + ` steps</span>`)
+	if when != "" {
+		b.WriteString(`<span>` + when + `</span>`)
+	}
 	if clipExists(p) {
 		b.WriteString(`<a href="clip.mp4">Watch the clip</a>`)
 	}

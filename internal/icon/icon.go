@@ -11,6 +11,14 @@ import _ "embed"
 //go:embed icon.png
 var png []byte
 
+//go:embed icon.ico
+var ico []byte
+
 // PNG is the icon as it is drawn: 256x256, transparent outside the rounded
 // square. Everything that needs a size scales it from here.
 func PNG() []byte { return png }
+
+// ICO is the same drawing as a Windows icon file, in the sizes the shell asks
+// for. The installer writes it beside the app so the shortcuts it creates carry
+// the mark, which is what a person double-clicks.
+func ICO() []byte { return ico }

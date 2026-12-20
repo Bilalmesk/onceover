@@ -139,6 +139,14 @@ jobs:
           if (-not (Test-Path $lnk)) { throw "no Start menu shortcut" }
           $desk = Join-Path $env:USERPROFILE "Desktop\Onceover.lnk"
           if (-not (Test-Path $desk)) { throw "no desktop shortcut" }
+          # The exe has no icon resource, so the shortcut carries the mark from
+          # a file the installer writes. That file and that pointer are what a
+          # person sees before they ever open the app.
+          if (-not (Test-Path (Join-Path $target "onceover.ico"))) { throw "no icon file beside the app" }
+          $ws = New-Object -ComObject WScript.Shell
+          $sc = $ws.CreateShortcut($desk)
+          Write-Host "the desktop shortcut's icon is $($sc.IconLocation)"
+          if ($sc.IconLocation -notlike "*onceover.ico*") { throw "the desktop shortcut has no icon: $($sc.IconLocation)" }
           $entry = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Onceover" -ErrorAction Stop
           if ($entry.DisplayName -ne "Onceover") { throw "uninstall entry is wrong" }
           Push-Location $target

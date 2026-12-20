@@ -41,6 +41,7 @@ Everything runs on the machine. No account, no upload, no model, no key.
 | Stopping with a key instead of a click | **unproven** | `Ctrl+Alt+S`, read from the same keyboard hook; no run has shown it yet |
 | A notice in the notification area while recording | **proven** | run 50604771393: `tray: recording notice shown, Ctrl+Alt+S stops it`, so a recording is never stoppable only by memory |
 | The app's own icon on the window and in the notification area | **unproven** | drawn from one PNG at 32 and 16 pixels through `CreateIconFromResourceEx`; no run has shown it yet |
+| The mark on the shortcuts the installer writes | **unproven** | the installer writes `onceover.ico` beside the app and points both shortcuts and the uninstall entry at it; the CI checks the file and the shortcut's `IconLocation` |
 | The guide and the walkthrough opening inside the window | **proven in a browser, not yet in WebView2** | `ui/app.html` frames them and plays the clip in its own player; the page check runs in Chrome on every push |
 
 The Windows job in `.github/workflows/ci.yml` builds, vets, tests, records a real

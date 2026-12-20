@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -59,8 +62,7 @@ func buildTake(dir string, o buildOptions) (int, error) {
 	// run: a take whose events were never written. Everything below reads them,
 	// and a stage that fails deep inside is a worse way to find out.
 	if len(p.Events) == 0 && o.Only != "clip" {
-		return 0, fmt.Errorf("the take has no events (%s is empty), so there are no steps to build",
-			filepath.Join(dir, "events.jsonl"))
+		return 0, fmt.Errorf("the take has nothing to build a guide from: %s", whyNoEvents(dir, p.Take.Start))
 	}
 
 	if !o.Quiet {
@@ -134,6 +136,29 @@ func buildTake(dir string, o buildOptions) (int, error) {
 	}
 	o.report("finished", 0, 0)
 	return len(steps), nil
+}
+
+// whyNoEvents says which of the two reasons a take has no usable events, so the
+// message does not blame the wrong one: nothing was written, or what was
+// written falls outside the take's own time window.
+func whyNoEvents(dir string, start int64) string {
+	f, err := os.Open(filepath.Join(dir, "events.jsonl"))
+	if err != nil {
+		return "no events.jsonl in " + dir
+	}
+	defer f.Close()
+	raw := 0
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 1<<20), 1<<22)
+	for sc.Scan() {
+		if len(bytes.TrimSpace(sc.Bytes())) > 0 {
+			raw++
+		}
+	}
+	if raw == 0 {
+		return "events.jsonl is empty"
+	}
+	return fmt.Sprintf("%d events on disk, none inside the take's window (start %d ms)", raw, start)
 }
 
 // titleFromEvents names a take after the application it was recorded in: the

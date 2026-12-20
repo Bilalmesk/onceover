@@ -29,7 +29,7 @@ func TestBuildRefusesATakeWithNoEvents(t *testing.T) {
 	if err == nil {
 		t.Fatal("a take with no events built without complaint")
 	}
-	if !strings.Contains(err.Error(), "no events") {
+	if !strings.Contains(err.Error(), "events.jsonl is empty") {
 		t.Fatalf("the error does not name the cause: %v", err)
 	}
 }
