@@ -40,9 +40,11 @@ missing for what each line expects to see.
 2. Match by accessible name, exactly first, then case-insensitively.
 3. If several match, take the one nearest the recorded `click` point, and say
    in the report that it was ambiguous and which one it chose.
-4. If none match, the step fails as `target-missing`, and the report says what
-   names the window does have that are close, because "not found" alone sends
-   a person hunting.
+4. If none match, the step fails as `target-missing`, and the report lists
+   every accessible name in the window, not a guess at a near match: the
+   capture layer returns facts, and the replay decides what looks close.
+   "Not found" alone sends a person hunting; a guess at the near match teaches
+   them the tool is unreliable.
 5. The rectangle is a fallback only: a match by rectangle alone is reported as
    `target-by-position`, which is a warning rather than a pass. A control that
    has been renamed is exactly the failure this feature exists to find, and a
@@ -92,9 +94,29 @@ Opaque blobs are what make this kind of feature un-reviewable. A list of
 strings is something a person can look at and say "no, that is not what that
 step does".
 
-A step with no expectation is reported as `ran, not checked`, never as a pass.
-The summary counts them separately: "6 steps, 4 checked and passing, 1 not
-checked, 1 target missing".
+A step with no expectation is reported as `ran, not checked`, never as a pass,
+and the summary states the proportion out loud: "6 steps, 4 checked and
+passing, 1 not checked, 1 target missing". A take where nothing is checkable
+says so plainly - that take cannot tell you when it goes stale - and in the
+window it reads as a warning, not a green line.
+
+## replay.json is a share surface
+
+A take gets sent to a colleague. `replay.json` holds the value typed into each
+field, and a client name, an invoice number or an email address is an ordinary
+field value that a person would not expect to travel in a file they were told
+was a guide.
+
+So it follows the rule the clip already follows: whatever the take hides in
+the recording is hidden here too, decided once, by the same decision, not by a
+second one that can drift. Sensitive fields are withheld today; the rule is
+written against the take's own hiding, not against a list maintained here.
+
+And a withheld value says so. `{"value": null, "hidden": "sensitive"}` is not
+the same fact as `{"value": ""}`, which means the field was empty: the first
+tells the reader the tool knows something it is not saying, the second tells
+them there was nothing there. A report that renders both as a blank teaches
+people to trust a blank.
 
 ## What the first slice is
 
@@ -124,6 +146,11 @@ something else.
 ## Safety
 
 - Nothing runs without the person starting it, and nothing runs on a schedule.
+- **A take never carries a launch instruction.** A take is a file people send
+  each other; a field naming an executable turns receiving a guide into running
+  someone's code. The clip and the guide are data. If a person ever wants the
+  replay to open the app, it is a setting they write on their own machine, never
+  a field that arrives in a file.
 - A replay refuses to start unless a window whose title matches the take is on
   screen. The wrong window is not a near miss.
 - A missing target stops the run. The replay never clicks blind, never falls
@@ -164,14 +191,16 @@ not mine to build. What I need, in the capture and accuracy layer's terms:
 ```go
 // FindByName returns the controls in the window whose title matches title,
 // whose accessible name matches name (exact first, then case-insensitive),
-// with their current rectangles in capture pixels and the window's own list of
-// names for a miss.
+// with their current rectangles in capture pixels, and every accessible name
+// in the window - not a near match, all of them, on every call.
 type Hit struct{ Name string; Rect [4]int; Role string }
 func FindByName(title, name string) (hits []Hit, names []string, err error)
 ```
 
-The `names` on a miss is what makes the report useful rather than a dead end,
-and it is the same tree walk they already do for labels. Everything else in
+The full `names` list is what makes the report useful rather than a dead end,
+and it is the same tree walk they already do for labels. It is returned on
+every call, not only on a miss, so the replay can show what appeared and went
+without a second question. Everything else in
 this design - the matching rule, the expectations, the report - is product
 surface and mine.
 
@@ -179,13 +208,14 @@ Until that call exists, the first slice can be proven on the Linux demo take
 through the same interface with an X11 implementation, which is what the demo
 capture already uses.
 
-## Open questions for the review
+## Decided in review
 
-1. Is the name-diff the right primary signal, or would the person rather see
-   only the typed value and a pixel fingerprint? The name-diff is the one that
-   catches a renamed button, which is the case that matters.
-2. Should a step with no expectation be a warning or a failure? I would warn.
-3. Does the replay need to run the app itself, or is it always "start the app,
-   then replay"? Starting it means knowing how it was started, which the take
-   does not record today; recording it is a change to the take format and the
-   other agent's file.
+1. The name-diff is the primary signal, split into names that appeared and
+   names that went. A step fails when an expected name is missing or an
+   expected-to-go name is still there; names nobody expected are reported,
+   never failed.
+2. A step with no expectation warns, and the summary gives the proportion. A
+   take with nothing checkable says so plainly.
+3. The replay never starts the app, and the take format never carries a launch
+   instruction.
+4. `replay.json` hides what the take hides, and says when it hid something.
