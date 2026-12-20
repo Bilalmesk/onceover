@@ -125,6 +125,17 @@ func buildTake(dir string, o buildOptions) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("guide: %w", err)
 	}
+	// The take derived the steps; a person may have said them differently. Their
+	// words and their order win, and the geometry stays the take's, because the
+	// frames happened once.
+	if saved, err := guide.LoadSteps(p); err == nil && len(saved) > 0 {
+		if edited := guide.ApplyEdits(steps, saved); len(edited) > 0 {
+			if !o.Quiet {
+				fmt.Printf("steps: %d from the take, %d as the person left them\n", len(steps), len(edited))
+			}
+			steps = edited
+		}
+	}
 	if err := guide.SaveSteps(p, steps); err != nil {
 		return 0, fmt.Errorf("steps: %w", err)
 	}
