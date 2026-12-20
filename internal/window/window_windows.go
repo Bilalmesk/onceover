@@ -105,11 +105,19 @@ const (
 	recvAddEvent         = 3
 	eventParameterAsJSON = 3
 
-	// ICoreWebView2Settings
-	setAreDefaultContextMenusEnabled = 3
-	setAreDevToolsEnabled            = 4
-	setIsStatusBarEnabled            = 5
-	setIsZoomControlEnabled          = 6
+	// ICoreWebView2Settings. Counted from the interface's method order in
+	// WebView2.h: get_IsScriptEnabled is 3 and put_IsScriptEnabled is 4, and
+	// every property after it is a pair. Getting this off by one does not fail
+	// - it turns a setting off instead of on, silently, and a page whose
+	// scripts are disabled renders perfectly and does nothing.
+	getIsScriptEnabled     = 3
+	putIsScriptEnabled     = 4
+	putIsWebMessageEnabled = 6
+	putScriptDialogs       = 8
+	putIsStatusBarEnabled  = 10
+	putAreDevToolsEnabled  = 12
+	putContextMenusEnabled = 14
+	putIsZoomControl       = 18
 
 	// Handlers
 	handlerInvoke = 3
@@ -609,10 +617,21 @@ func makeController() {
 		var settings unsafe.Pointer
 		if webview.call(wvSettings, uintptr(unsafe.Pointer(&settings))) == 0 && settings != nil {
 			s := &comPtr{p: settings}
-			s.call(setAreDefaultContextMenusEnabled, 0)
-			s.call(setAreDevToolsEnabled, 0)
-			s.call(setIsStatusBarEnabled, 0)
-			s.call(setIsZoomControlEnabled, 0)
+			// JavaScript on, explicitly. This is the setting that decides
+			// whether the page's own scripts run at all; the app's ExecuteScript
+			// calls work either way, so a page with it off looks alive to the
+			// app and dead to a person.
+			s.call(putIsScriptEnabled, 1)
+			s.call(putContextMenusEnabled, 0)
+			s.call(putAreDevToolsEnabled, 0)
+			s.call(putIsStatusBarEnabled, 0)
+			s.call(putIsZoomControl, 0)
+			var enabled int32 = -1
+			if r := s.call(getIsScriptEnabled, uintptr(unsafe.Pointer(&enabled))); r == 0 {
+				fmt.Printf("window: scripts enabled in the page: %v\n", enabled != 0)
+			} else {
+				fmt.Printf("window: could not read whether scripts are enabled: 0x%x\n", uint32(r))
+			}
 		}
 
 		// The handler goes on before the navigation starts. Waiting for a
