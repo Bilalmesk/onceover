@@ -287,25 +287,37 @@ func LeftEdgePercent(dir string, region [4]int) (int, error) {
 		x0--
 	}
 	idx := outside - x0
+	// The same constraint on the other axis: an odd height or an odd origin is
+	// rounded by the filter, and a strip one row shorter than the count below
+	// then reads as a broken measurement instead of a crop that moved. Both are
+	// made even here, and the row count follows what was actually asked for.
+	y0 := region[1]
+	if y0%2 != 0 {
+		y0--
+	}
+	rows := region[3] &^ 1
+	if rows < 1 {
+		return 0, fmt.Errorf("no rows in %v to compare", region)
+	}
 	cmd := exec.Command(ff, "-v", "error", "-i", filepath.Join(dir, "source.mp4"),
 		"-frames:v", "1",
-		"-vf", fmt.Sprintf("crop=4:%d:%d:0", region[3], x0),
+		"-vf", fmt.Sprintf("crop=4:%d:%d:%d", rows, x0, y0),
 		"-f", "rawvideo", "-pix_fmt", "rgb24", "-")
 	out, err := cmd.Output()
 	if err != nil {
 		return 0, fmt.Errorf("read the frame's edge: %w", err)
 	}
 	const row = 4 * 3
-	if len(out) < row*region[3] {
-		return 0, fmt.Errorf("the edge strip is %d bytes, wanted %d", len(out), row*region[3])
+	if len(out) < row*rows {
+		return 0, fmt.Errorf("the edge strip is %d bytes, wanted %d", len(out), row*rows)
 	}
 	same := 0
-	for y := 0; y < region[3]; y++ {
+	for y := 0; y < rows; y++ {
 		a := out[y*row+idx*3 : y*row+idx*3+3]
 		b := out[y*row+(idx+1)*3 : y*row+(idx+1)*3+3]
 		if a[0] == b[0] && a[1] == b[1] && a[2] == b[2] {
 			same++
 		}
 	}
-	return same * 100 / region[3], nil
+	return same * 100 / rows, nil
 }

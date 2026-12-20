@@ -192,4 +192,16 @@ func TestLeftEdgePercentSeesTheDesktopBehind(t *testing.T) {
 	if window > 10 {
 		t.Fatalf("a region starting on the window matched the desktop on %d%% of rows", window)
 	}
+
+	// The rectangle a real take asks about is odd in both directions before it
+	// is made even for the encoder: 493 rows, from an odd row. The filter
+	// rounds both, and a measurement that then asked for more rows than the
+	// strip has would report itself broken instead of reporting the edge.
+	odd, err := LeftEdgePercent(dir, [4]int{40, 1, 100, 101})
+	if err != nil {
+		t.Fatalf("an odd rectangle could not be measured: %v", err)
+	}
+	if odd > 10 {
+		t.Fatalf("an odd rectangle starting on the window matched the desktop on %d%% of rows", odd)
+	}
 }
