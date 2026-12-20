@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Onceover</title>
+<link rel="icon" href="icon.png">
 <style>
   :root{
     --bg:#0b0f17; --panel:#111826; --panel2:#151d2d; --line:#1f2937;
@@ -76,6 +77,18 @@
     padding:3px 8px;border-radius:6px}
   .stag.ok{background:rgba(52,211,153,.12);color:#6ee7b7}
   .stag.warn{background:rgba(245,158,11,.12);color:#fcd34d}
+  .viewer{position:fixed;inset:0;z-index:40;background:rgba(8,11,18,.94);
+    display:flex;flex-direction:column}
+  .viewer[hidden]{display:none}
+  .vhead{display:flex;align-items:center;gap:14px;padding:12px 16px;border-bottom:1px solid var(--line);
+    background:#0d131f}
+  .vtitle{font-size:14px;font-weight:650;letter-spacing:-.01em}
+  .vsub{color:var(--muted);font-size:12.5px}
+  .vclose{margin-inline-start:auto;height:32px;padding:0 14px;border-radius:9px;
+    border:1px solid var(--line);background:#131c2b;color:#c7d3e8;font:inherit;font-size:13px;cursor:pointer}
+  .vbody{flex:1;min-height:0;background:#0a0e16;display:flex}
+  .vbody iframe{flex:1;border:0;background:#fff}
+  .vbody video{flex:1;min-width:0;background:#000;display:block;object-fit:contain}
   .foot{margin-top:auto;padding:18px 0;color:#5d6e88;font-size:12px;display:flex;gap:16px}
 </style>
 <script>
@@ -166,6 +179,14 @@
       <div class="srow"><span class="sdot ok"></span><span data-s="stApp">The app window</span><span class="stag ok" data-s="stProven">proven</span></div>
       <div class="srow"><span class="sdot ok"></span><span data-s="stRec">Recording from the window's Record button</span><span class="stag ok" data-s="stProven">proven</span></div>
     </div>
+    <div class="viewer" id="viewer" hidden>
+      <div class="vhead">
+        <span class="vtitle" id="vtitle">Guide</span>
+        <span class="vsub" id="vsub"></span>
+        <button class="vclose" id="vclose" data-s="close">Close</button>
+      </div>
+      <div class="vbody" id="vbody"></div>
+    </div>
     <div class="foot"><span data-s="f1">No account</span><span data-s="f2">No upload</span><span data-s="f3">No model</span></div>
   </main>
 
@@ -187,7 +208,8 @@ const EN = {
   stApp:"The app window", stKeys:"Typed text from keystrokes", stSoon:"built, not proven yet",
   stRec:"Recording from the window's Record button",
   noTakes:"No takes yet", noTakesSub:"Record one to get the clip, the guide and the walkthrough.",
-  finishing:"finishing the recording", building:"building the clip, the guide and the walkthrough"
+  finishing:"finishing the recording", building:"building the clip, the guide and the walkthrough",
+  close:"Close", theClip:"The clip", theGuide:"The guide", theWalk:"The walkthrough"
 };
 const AR = {
   library:"المكتبة", recording:"التسجيل", settings:"الإعدادات", title:"تسجيلاتك",
@@ -207,7 +229,8 @@ const AR = {
   stApp:"نافذة التطبيق", stKeys:"النص المكتوب من لوحة المفاتيح", stSoon:"مبنية، غير مُثبَتة بعد",
   stRec:"التسجيل من زر التسجيل في النافذة",
   noTakes:"لا توجد تسجيلات بعد", noTakesSub:"سجّل مهمة واحدة لتحصل على المقطع والدليل والجولة التفاعلية.",
-  finishing:"إنهاء التسجيل", building:"جارٍ إنشاء المقطع والدليل والجولة التفاعلية."
+  finishing:"إنهاء التسجيل", building:"جارٍ إنشاء المقطع والدليل والجولة التفاعلية.",
+  close:"إغلاق", theClip:"المقطع", theGuide:"الدليل", theWalk:"الجولة التفاعلية"
 };
 let ar = new URLSearchParams(location.search).get('lang') === 'ar';
 const root = document.getElementById('root');

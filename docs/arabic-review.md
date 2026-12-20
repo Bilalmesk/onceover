@@ -53,6 +53,10 @@ English, because that is what the reader will see on their own screen.
 | `noTakesSub` | Record one to get the clip, the guide and the walkthrough. | سجّل مهمة واحدة لتحصل على المقطع والدليل والجولة التفاعلية. |
 | `finishing` | finishing the recording | إنهاء التسجيل |
 | `building` | building the clip, the guide and the walkthrough | جارٍ إنشاء المقطع والدليل والجولة التفاعلية. |
+| `close` | Close | إغلاق |
+| `theClip` | The clip | المقطع |
+| `theGuide` | The guide | الدليل |
+| `theWalk` | The walkthrough | الجولة التفاعلية |
 
 ## Not in the dictionary yet
 

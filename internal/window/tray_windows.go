@@ -92,8 +92,7 @@ func ShowTrayNotice(hint string, onStop func()) {
 	nid.UID = trayID
 	nid.UFlags = nifMessage | nifIcon | nifTip | nifInfo
 	nid.UCallbackMessage = wmTray
-	icon, _, _ := procLoadIcon.Call(0, 32512 /* IDI_APPLICATION */)
-	nid.HIcon = icon
+	nid.HIcon = trayIcon()
 	setString(nid.SzTip[:], "Onceover is recording. "+hint+" stops it.")
 	setString(nid.SzInfoTitle[:], "Recording")
 	setString(nid.SzInfo[:], "Press "+hint+" to stop, or right-click this icon.")

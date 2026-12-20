@@ -1,0 +1,68 @@
+# What Onceover does not do yet
+
+The list the reveal needs: what a person will notice is missing, said out loud
+before he finds it. Kept in the repository so it moves with the code, and short
+enough to read out.
+
+Last updated: the commit that gives the app its own icon and shows the guide
+inside the window.
+
+## Language
+
+- **The Arabic in the window is mine, unreviewed.** Every string is written by
+  the agent that built the app. They are collected on one page
+  (`docs/arabic-review.md`) so a native speaker can read them in one sitting;
+  that reading has not happened.
+- **The guide, the walkthrough and the clip are English.** The window is
+  bilingual; what it produces is not. A take recorded in Arabic produces an
+  English guide with Arabic screenshots in it.
+- **The notification area speaks English in both languages.** Its tooltip, its
+  notice and its menu are Windows strings the app does not translate yet: the
+  app does not know its language until its page has loaded.
+
+## The recording
+
+- **The stop key is Ctrl+Alt+S and is not configurable.** It reaches the
+  application being recorded as well, so an app that binds that chord still gets
+  it and the recording also stops. A chord nobody would ever use was the
+  alternative and it is worse.
+- **One screen.** Capture is the whole desktop through BitBlt: the take is cut
+  to the window the task happened in, which is right for one task on one screen.
+  A task that moves between two windows, or between two monitors, is cut to the
+  one it was clicked in most.
+- **A crash loses the take.** Frames are written raw and encoded when the
+  recording stops; if the app is killed mid-take there is a `frames.raw` and no
+  `source.mp4`, and nothing offers to recover it.
+- **The clip is silent.** No narration, no music.
+
+## The guide
+
+- **A control with no name gets a description, not a name.** Names come from the
+  accessibility tree, then the optical reader; when neither has one the step
+  says `Click in Notepad` rather than `Click here`. UI Automation, which names
+  more controls than the older tree, is not wired up yet.
+- **Typed text on Windows is unproven from keystrokes.** The keyboard hook fires;
+  a session with no keyboard layout decodes no characters. The product answer is
+  to read the field's value back off the screen, which is proven on Linux.
+
+## The app around it
+
+- **The installer is not code-signed.** Windows will show its "unknown
+  publisher" warning on the first run, and the person has to click through it.
+- **The icon is drawn at runtime, and only where the app is running.** The
+  window, the taskbar button and the notification area show the app's own mark,
+  but `onceover.exe` has no icon resource, so the file in Explorer and the
+  desktop shortcut still show the generic one until a resource is embedded at
+  build time.
+- **Takes cannot be deleted or renamed in the window.** They are directories on
+  disk; the window lists them and opens their outputs.
+- **The guide and the walkthrough open inside the window, in a frame.** They are
+  pages of the app rather than files handed to a browser, but a frame is still a
+  frame: a long guide scrolls with the page's own scrollbar rather than an app's.
+- **One take at a time.** No queue, and no building while recording.
+
+## Diagnostics
+
+- **WebView2's DevTools console is not captured.** `Log.entryAdded` fails with
+  `0x802a000c`, so the console probe subscribes to nothing. It costs nothing and
+  is not evidence of anything.

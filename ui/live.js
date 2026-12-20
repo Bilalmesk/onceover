@@ -66,22 +66,72 @@
     if (el) el.textContent = text;
   }
 
-  function chips(take) {
-    const base = '/out/' + encodeURIComponent(take.name) + '/';
+  // The three things a take produces are pages of this app, not files handed to
+  // a browser. A desktop app that finishes a recording by launching Chrome
+  // reads as a web page in a window, and the whole point of this one is that it
+  // is not one: the guide and the walkthrough open in a frame inside the app's
+  // own chrome, and the clip plays in the app's own player.
+  const viewer = $('#viewer');
+  const vbody = $('#vbody');
+  const vtitle = $('#vtitle');
+  const vsub = $('#vsub');
+
+  function closeViewer() {
+    if (!viewer) return;
+    viewer.hidden = true;
+    // Emptied rather than hidden: a hidden video keeps playing, and a frame
+    // keeps its page loaded.
+    if (vbody) vbody.innerHTML = '';
+  }
+
+  function openViewer(take, kind) {
+    if (!viewer || !vbody) return;
     const q = '?token=' + encodeURIComponent(token);
+    const base = '/out/' + encodeURIComponent(take.name) + '/';
+    vbody.innerHTML = '';
+    if (kind === 'clip') {
+      const v = document.createElement('video');
+      v.src = base + 'clip.mp4' + q;
+      v.controls = true;
+      v.autoplay = true;
+      v.playsInline = true;
+      vbody.appendChild(v);
+      vtitle.textContent = tr('theClip');
+    } else {
+      const f = document.createElement('iframe');
+      f.src = base + (kind === 'guide' ? 'guide.html' : 'demo.html') + q;
+      f.title = kind;
+      vbody.appendChild(f);
+      vtitle.textContent = tr(kind === 'guide' ? 'theGuide' : 'theWalk');
+    }
+    if (vsub) vsub.textContent = take.name;
+    viewer.hidden = false;
+  }
+
+  const vclose = $('#vclose');
+  if (vclose) vclose.onclick = closeViewer;
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') closeViewer();
+  });
+
+  function chips(take) {
     const map = {clip: '.chip:nth-child(1)', guide: '.chip:nth-child(2)', demo: '.chip:nth-child(3)'};
-    const file = {clip: 'clip.mp4', guide: 'guide.html', demo: 'demo.html'};
     for (const k of Object.keys(map)) {
       const el = $(map[k]);
       if (!el) continue;
       if (take[k]) {
-        el.onclick = () => window.open(base + file[k] + q, '_blank');
+        el.onclick = () => openViewer(take, k);
         el.style.opacity = '1';
       } else {
         el.onclick = null;
         el.style.opacity = '.45';
         el.title = 'not built for this take';
       }
+    }
+    const play = $('.play');
+    if (play) {
+      play.style.cursor = take.clip ? 'pointer' : 'default';
+      play.onclick = take.clip ? () => openViewer(take, 'clip') : null;
     }
   }
 

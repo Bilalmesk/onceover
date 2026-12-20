@@ -440,6 +440,7 @@ func Run(o Options) error {
 	}
 
 	fmt.Printf("window: handle 0x%x created\n", hwnd)
+	installIcon()
 	procShowWindow.Call(hwnd, 1 /* SW_SHOWNORMAL */)
 	procUpdateWindow.Call(hwnd)
 
