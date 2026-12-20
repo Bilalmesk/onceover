@@ -853,9 +853,12 @@ func askTree(q nameQuery) (ans treeAnswer, named, ours bool) {
 		return r.ans, r.named, r.ours
 	case <-time.After(900 * time.Millisecond):
 		// No answer in time. A typed run is withheld on a missing answer, which
-		// is the safe side; a click simply goes unnamed.
+		// is the safe side; a click simply goes unnamed. The reason is its own
+		// - "timeout", not "no-control" - because a slow tree and a canvas app
+		// produce the same missing label and only one of them is worth raising
+		// the deadline for.
 		if q.field {
-			return treeAnswer{sens: true, why: "no-answer"}, false, false
+			return treeAnswer{sens: true, why: "timeout"}, false, false
 		}
 		return treeAnswer{}, false, false
 	}
