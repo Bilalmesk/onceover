@@ -245,7 +245,11 @@ func Derive(p *project.Project, cam *camera.Cam, tl *timeline.Map, o Options) ([
 			// visible in the guide, which is the one outcome the rule exists to
 			// prevent. The old code indexed a.field[0] unconditionally and
 			// panicked on exactly that take.
-			if len(a.field) == 4 {
+			// A rectangle with no width or height is no rectangle: every other
+			// branch in this file asks for a.field[2] > 0 as well, and a
+			// withheld run carrying [x, y, 0, 0] would otherwise blur a
+			// four-pixel box and leave the picture readable.
+			if len(a.field) == 4 && a.field[2] > 0 && a.field[3] > 0 {
 				r := image.Rect(a.field[0]-x0-6, a.field[1]-y0-6, a.field[0]-x0+a.field[2]+6, a.field[1]-y0+a.field[3]+6)
 				blurRegion(shotImg, r.Inset(-4).Intersect(shotImg.Bounds()))
 			} else {
