@@ -394,6 +394,17 @@ jobs:
           Copy-Item -Recurse $out "built-from-the-window" -Force
           Copy-Item (Join-Path $take.FullName "take.json") "built-from-the-window" -Force
           Copy-Item (Join-Path $take.FullName "events.jsonl") "built-from-the-window" -Force
+          # Five frames of the source at fixed moments, so the clock question can
+          # be answered by looking rather than by reasoning: if the source's own
+          # 0s is not the window the take is about, the clip's time and the
+          # events' time are offset and every shot is early. A few hundred
+          # kilobytes, and it answers in one look.
+          New-Item -ItemType Directory -Force "built-from-the-window\source-strip" | Out-Null
+          foreach ($t in @(0, 0.5, 1, 1.5, 2)) {
+            $png = "built-from-the-window\source-strip\source-$($t)s.png"
+            & ffmpeg -y -v error -ss $t -i (Join-Path $take.FullName "source.mp4") -frames:v 1 $png
+            if (-not (Test-Path $png)) { throw "no source frame at ${t}s" }
+          }
           if ($clip.Length -lt 20000) { throw "the window's clip is only $($clip.Length) bytes" }
 
           # The three things the artifact is judged on, checked rather than
@@ -515,6 +526,18 @@ jobs:
           tip=$(git rev-parse origin/main)
           if [ "$GITHUB_SHA" != "$tip" ]; then
             echo "superseded by ${tip:0:7}: nothing published from ${GITHUB_SHA:0:7}"
+            # A green job that published nothing looks exactly like a published
+            # one in the run list, which cost a day of releases once. So it says
+            # so twice: as an annotation on the run, and in the summary, with the
+            # commit that superseded it - the next reader should not have to open
+            # a log to find out why there is no release.
+            echo "::warning title=Nothing published::${GITHUB_SHA:0:7} was not published: main moved to ${tip:0:7} before this job ran"
+            {
+              echo "### Nothing published"
+              echo ""
+              echo "${GITHUB_SHA:0:7} was superseded by ${tip:0:7}, so this run built the installer and stood on no release."
+              echo "The release is whatever the tip of main built: https://github.com/${GITHUB_REPOSITORY}/releases"
+            } >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           # The installer that goes up is the one the install step ran. That is
