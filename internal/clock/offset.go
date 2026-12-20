@@ -11,9 +11,25 @@ package clock
 
 import (
 	"fmt"
+	"math"
 	"os/exec"
 	"strings"
 )
+
+// probe asks the file for its own pixel dimensions.
+func probe(source string) (int, int, error) {
+	cmd := exec.Command("ffprobe", "-v", "error", "-select_streams", "v:0",
+		"-show_entries", "stream=width,height", "-of", "csv=p=0", source)
+	out, err := cmd.Output()
+	if err != nil {
+		return 0, 0, fmt.Errorf("reading the source's size: %w", err)
+	}
+	var w, h int
+	if _, err := fmt.Sscanf(strings.TrimSpace(string(out)), "%d,%d", &w, &h); err != nil || w <= 0 || h <= 0 {
+		return 0, 0, fmt.Errorf("the source's size is %q, which is not a size", strings.TrimSpace(string(out)))
+	}
+	return w, h, nil
+}
 
 // Measure returns how many milliseconds the video's time is behind the event
 // clock, given the event time at which the take's window came to the front.
@@ -46,11 +62,23 @@ func Measure(source string, windowFromMs int64) (int64, error) {
 		from = 0
 	}
 	span := (reach*2)/1000 + 1
+	srcW, srcH, perr := probe(source)
+	if perr != nil {
+		return 0, perr
+	}
+	// The scaled height comes from the source's own shape, rounded to an even
+	// number the way the filter does. Guessing it from a list of common heights
+	// failed on the first real take: 2134400 bytes of frames is 160 wide and
+	// 115 high, which no list of guesses had.
+	height := int(math.Round(float64(srcH) / float64(srcW) * float64(width)))
+	if height%2 != 0 {
+		height++
+	}
 	args := []string{"-v", "error",
 		"-ss", fmt.Sprintf("%.3f", float64(from)/1000),
 		"-t", fmt.Sprintf("%d", span),
 		"-i", source,
-		"-vf", fmt.Sprintf("fps=%d,scale=%d:-2,format=gray", fps, width),
+		"-vf", fmt.Sprintf("fps=%d,scale=%d:%d,format=gray", fps, width, height),
 		"-f", "rawvideo", "-"}
 	cmd := exec.Command("ffmpeg", args...)
 	var stderr strings.Builder
@@ -59,21 +87,12 @@ func Measure(source string, windowFromMs int64) (int64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("reading the source: %w: %s", err, strings.TrimSpace(stderr.String()))
 	}
-	frameSize := 0
-	// The height comes from the width and the aspect the filter kept; ask the
-	// first frame's length instead of guessing it.
 	if len(out) == 0 {
 		return 0, fmt.Errorf("the source has no frames in the %d ms around the window", reach)
 	}
-	// scale=W:-2 keeps the aspect; try the shapes a 16:9 and a 4:3 source make.
-	for _, h := range []int{90, 120, 96, 100, 108} {
-		if len(out)%(width*h) == 0 {
-			frameSize = width * h
-			break
-		}
-	}
-	if frameSize == 0 {
-		return 0, fmt.Errorf("the source frames are not a shape this can read (%d bytes)", len(out))
+	frameSize := width * height
+	if frameSize == 0 || len(out)%frameSize != 0 {
+		return 0, fmt.Errorf("the source's frames are not %dx%d grey (%d bytes)", width, height, len(out))
 	}
 	frames := len(out) / frameSize
 	if frames < 3 {

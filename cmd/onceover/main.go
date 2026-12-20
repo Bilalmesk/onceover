@@ -13,7 +13,7 @@ import (
 // a constant, so -X can stamp it: a linker flag on a constant is silently
 // ignored, which is how this app shipped a build that could not say which
 // build it was. The release tag is read from this same value.
-var version = "0.1.3"
+var version = "0.1.4"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -31,8 +31,6 @@ func main() {
 		cmdServe(os.Args[2:])
 	case "selftest":
 		cmdSelftest(os.Args[2:])
-	case "probe":
-		cmdProbe(os.Args[2:])
 	case "version":
 		fmt.Println("onceover", version)
 	default:
