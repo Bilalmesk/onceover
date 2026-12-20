@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"fmt"
+	"os/exec"
+	"strings"
 
 	"github.com/Bilalmesk/onceover/internal/camera"
 	"github.com/Bilalmesk/onceover/internal/demo"
@@ -80,6 +82,22 @@ func buildTake(dir string, o buildOptions) (int, error) {
 		}
 	}
 
+	// A guide is named after what it teaches. If the caller did not name it, the
+	// name comes from the window that was being used, which is what a person
+	// would say: "How to use Notepad", not "How to take-20261220-083455".
+	if o.Title == "" {
+		o.Title = titleFromEvents(p)
+	}
+
+	// A guide's step titles come from reading the control's name off the screen.
+	// Without the reader, every click is labelled "Click here", which is not a
+	// guide - so say which it will be, in the log, rather than let it look fine.
+	if !o.NoOCR {
+		if _, err := exec.LookPath("tesseract"); err != nil {
+			o.report("no tesseract on this machine: steps will be labelled generically", 0, 0)
+		}
+	}
+
 	var steps []guide.Step
 	if o.Only == "" || o.Only == "guide" || o.Only == "demo" {
 		o.report("writing the guide", 0, 0)
@@ -106,4 +124,33 @@ func buildTake(dir string, o buildOptions) (int, error) {
 	}
 	o.report("finished", 0, 0)
 	return len(steps), nil
+}
+
+// titleFromEvents names a take after the application it was recorded in: the
+// window title that appears most often in the capture, with the document part
+// trimmed off. It is a fallback, not a guess: with no window titles at all it
+// says nothing rather than inventing a name.
+func titleFromEvents(p *project.Project) string {
+	counts := map[string]int{}
+	for _, e := range p.Events {
+		t := strings.TrimSpace(e.Title)
+		if t == "" {
+			continue
+		}
+		// "Untitled - Notepad" and "invoice.txt - Notepad" are both Notepad.
+		if i := strings.LastIndex(t, " - "); i >= 0 {
+			t = strings.TrimSpace(t[i+3:])
+		}
+		counts[t]++
+	}
+	best, n := "", 0
+	for t, c := range counts {
+		if c > n || (c == n && t < best) {
+			best, n = t, c
+		}
+	}
+	if best == "" {
+		return ""
+	}
+	return "How to use " + best
 }

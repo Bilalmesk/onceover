@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -451,22 +452,15 @@ func proveFlow(url, dir, uiDir string) (string, error) {
 	}
 	fmt.Printf("prove: recording started by %s\n", startedBy)
 
-	// A short task, done with real input so there is something to record: two
-	// clicks inside the window and a few typed characters.
-	ox, oy, _, ok := window.ClientOrigin()
-	if !ok {
-		return startedBy, errors.New("the window cannot say where it is on screen")
+	// The task itself: something a person would recognise, done with real input
+	// on a real application, so the guide has controls to name and the clip has
+	// something happening in it. Clicks on empty space produce a guide that says
+	// "Click here" three times, which is not a guide.
+	time.Sleep(800 * time.Millisecond)
+	if err := doRealTask(); err != nil {
+		fmt.Printf("prove: the recorded task was short: %v\n", err)
 	}
-	time.Sleep(1200 * time.Millisecond)
-	events.ClickScreen(ox+180, oy+220)
-	time.Sleep(350 * time.Millisecond)
-	events.ClickScreen(ox+320, oy+260)
-	time.Sleep(350 * time.Millisecond)
-	for _, vk := range []uint32{0x49, 0x4E, 0x56, 0x20, 0x34, 0x38, 0x32, 0x31} {
-		events.SyntheticType(vk)
-		time.Sleep(70 * time.Millisecond)
-	}
-	time.Sleep(900 * time.Millisecond)
+	time.Sleep(600 * time.Millisecond)
 
 	stoppedBy, err := press("stop the recording", func(s status) bool { return !s.Recording && s.Take != "" }, 15*time.Second)
 	if err != nil {
@@ -707,4 +701,48 @@ func apiHeaders(base, tok, path string) (http.Header, int, error) {
 	defer r.Body.Close()
 	_, _ = io.Copy(io.Discard, r.Body)
 	return r.Header, r.StatusCode, nil
+}
+
+// doRealTask records a task worth watching: Notepad, a line of text typed into
+// it, and the Time/Date command from the Edit menu. Every click is a real click
+// on a control that has a name, which is what the guide reads to label a step.
+func doRealTask() error {
+	np := exec.Command("notepad.exe")
+	if err := np.Start(); err != nil {
+		return fmt.Errorf("could not start Notepad: %w", err)
+	}
+	// Its window has to exist before anything can be clicked in it.
+	var x, y, w, h int
+	var ok bool
+	for i := 0; i < 40; i++ {
+		time.Sleep(250 * time.Millisecond)
+		if _, x, y, w, h, ok = window.FindWindow("Notepad", "notepad"); ok {
+			break
+		}
+	}
+	if !ok {
+		return errors.New("Notepad never opened a window")
+	}
+	fmt.Printf("prove: Notepad at %d,%d %dx%d\n", x, y, w, h)
+
+	// A click in the text area puts Notepad in front and gives it the keyboard.
+	events.ClickScreen(x+w/2, y+h/2)
+	time.Sleep(400 * time.Millisecond)
+	for _, vk := range []uint32{0x49, 0x4E, 0x56, 0x4F, 0x49, 0x43, 0x45, 0x20, 0x34, 0x38, 0x32, 0x31} {
+		events.SyntheticType(vk)
+		time.Sleep(60 * time.Millisecond)
+	}
+	time.Sleep(300 * time.Millisecond)
+	events.SyntheticType(0x0D) // Enter
+	time.Sleep(200 * time.Millisecond)
+
+	// The Edit menu, by its place on the menu bar, and the Time/Date command
+	// from the menu it opens. Both are controls with names the guide can read.
+	events.ClickScreen(x+60, y+42)
+	time.Sleep(500 * time.Millisecond)
+	events.ClickScreen(x+95, y+196)
+	time.Sleep(600 * time.Millisecond)
+	events.SyntheticType(0x1B) // Escape, in case the menu is still open
+	time.Sleep(300 * time.Millisecond)
+	return nil
 }

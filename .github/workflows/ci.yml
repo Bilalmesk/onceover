@@ -44,8 +44,15 @@ jobs:
         with:
           go-version: "1.26"
 
-      - name: ffmpeg
-        run: choco install ffmpeg -y --no-progress
+      - name: ffmpeg and tesseract
+        shell: pwsh
+        run: |
+          choco install ffmpeg tesseract -y --no-progress
+          ffmpeg -version | Select-Object -First 1
+          # The guide's step titles are read off the screen. Without this the
+          # build still runs and every step says "Click here", so the step fails
+          # here rather than producing a guide that says nothing.
+          tesseract --version
 
       - name: build
         run: go build ./...

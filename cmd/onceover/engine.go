@@ -203,8 +203,11 @@ func (e *engine) routes(mux *http.ServeMux) {
 			defer cancel()
 			finished := make(chan error, 1)
 			go func() {
+				// No title is passed: the build names the guide after the
+				// window the task was recorded in, which is what a person
+				// would call it.
 				_, err := buildTake(filepath.Join(e.root, name), buildOptions{
-					Title: "How to " + name, Quiet: true, Ctx: ctx,
+					Quiet: true, Ctx: ctx,
 					Progress: func(stage string, done, total int) {
 						e.mu.Lock()
 						e.stage, e.done, e.total = stage, done, total

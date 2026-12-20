@@ -1346,3 +1346,34 @@ func cdpCall(method, params string) error {
 		return errors.New("the page did not answer the protocol call")
 	}
 }
+
+// FindWindow looks for a visible top-level window whose title contains the text
+// and whose executable contains the image name, and returns its rectangle. A
+// task recorded on the glass has to know where the app it is recording actually
+// is, and asking the system is the only way that does not guess.
+func FindWindow(titlePart, imagePart string) (hwnd uintptr, x, y, w, h int, ok bool) {
+	cb := syscall.NewCallback(func(win uintptr, _ uintptr) uintptr {
+		vis, _, _ := procIsWindowVisible.Call(win)
+		if vis == 0 {
+			return 1
+		}
+		title := titleOf(win)
+		if title == "" || !strings.Contains(strings.ToLower(title), strings.ToLower(titlePart)) {
+			return 1
+		}
+		var pid uint32
+		procGetWindowThreadPID.Call(win, uintptr(unsafe.Pointer(&pid)))
+		if imagePart != "" && !strings.Contains(strings.ToLower(imageName(pid)), strings.ToLower(imagePart)) {
+			return 1
+		}
+		var wr struct{ Left, Top, Right, Bottom int32 }
+		procGetWindowRect.Call(win, uintptr(unsafe.Pointer(&wr)))
+		hwnd = win
+		x, y = int(wr.Left), int(wr.Top)
+		w, h = int(wr.Right-wr.Left), int(wr.Bottom-wr.Top)
+		ok = true
+		return 0 // stop enumerating
+	})
+	procEnumWindows.Call(cb, 0)
+	return
+}
