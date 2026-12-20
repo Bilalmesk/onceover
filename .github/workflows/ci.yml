@@ -24,6 +24,49 @@ jobs:
         with:
           go-version: "1.26"
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg tesseract-ocr
+      # A published tag never moves, so shipping means bumping the version. That
+      # rule is silent when someone forgets: the release job correctly publishes
+      # nothing, and in the run list that looks exactly like a release that
+      # worked. So a push to main that changes the app under a version that is
+      # already out is a red step with the sentence that explains it. The three
+      # outcomes then each say what they are: published, already published from
+      # an earlier commit, or this.
+      #
+      # The comparison is against what is published, not against the previous
+      # commit's version: several commits can land under one unreleased version,
+      # and that is a release in progress rather than a mistake.
+      - name: a change to the app comes with a version to ship it under
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          before="${{ github.event.before }}"
+          if [ -z "$before" ] || [ "$before" = "0000000000000000000000000000000000000000" ]; then
+            echo "first push to this branch: nothing to compare"
+            exit 0
+          fi
+          if ! git fetch -q --depth=1 origin "$before" 2>/dev/null; then
+            echo "::warning title=No version check::could not fetch $before, so this push was not checked against it"
+            exit 0
+          fi
+          changed=$(git diff --name-only "$before" HEAD)
+          # The app is the Go code and the page. Tests, docs, the site and the
+          # workflows are not: a change to those ships nothing to a person.
+          app=$(echo "$changed" | grep -E '\.go$|^ui/' | grep -vE '_test\.go$' || true)
+          if [ -z "$app" ]; then
+            echo "no app code changed, so no version is needed"
+            exit 0
+          fi
+          version=$(sed -n 's/^var version = "\(.*\)"$/\1/p' cmd/onceover/main.go)
+          if [ -z "$version" ]; then
+            echo "::error title=No version::cmd/onceover/main.go has no version line"
+            exit 1
+          fi
+          echo "app files changed: $(echo "$app" | tr '\n' ' ')"
+          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error title=Nothing will publish::this changes the app but v$version is already published, so nothing will publish. Bump the version in cmd/onceover/main.go and add docs/release-notes-<version>.md."
+            exit 1
+          fi
+          echo "v$version is not published yet, so this push can publish"
       - run: go build ./...
       - run: go vet ./...
       - run: go test ./...
