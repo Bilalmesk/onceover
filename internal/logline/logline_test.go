@@ -77,7 +77,7 @@ func TestTheHarnessFindsTheseLines(t *testing.T) {
 
 // The scale line is what turns "this clip looks soft" into a number per step.
 func TestScaleSaysEnlargedOrNot(t *testing.T) {
-	enlarged := Scale(3, [4]int{100, 100, 298, 213}, 684, 492, 2.295)
+	enlarged := Scale(3, [4]int{100, 100, 298, 213}, 684, 492, 684.0/298.0)
 	if !strings.Contains(enlarged, "scale 2.30 (enlarged)") {
 		t.Fatalf("a crop smaller than its card is not reported as enlarged: %s", enlarged)
 	}
