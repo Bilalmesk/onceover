@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -23,6 +24,33 @@ import (
 	"github.com/Bilalmesk/onceover/internal/stepcut"
 	"github.com/Bilalmesk/onceover/internal/timeline"
 )
+
+// withheldRuns counts the typing runs whose text was not recorded, and says
+// why, sorted so the line is the same on every run of the same take.
+func withheldRuns(evs []model.Event) (int, string) {
+	counts := map[string]int{}
+	for _, e := range evs {
+		if e.Type != "type" || !e.Sens {
+			continue
+		}
+		why := e.SensWhy
+		if why == "" {
+			why = "unstated"
+		}
+		counts[why]++
+	}
+	if len(counts) == 0 {
+		return 0, ""
+	}
+	total := 0
+	reasons := make([]string, 0, len(counts))
+	for why, n := range counts {
+		total += n
+		reasons = append(reasons, fmt.Sprintf("%s %d", why, n))
+	}
+	sort.Strings(reasons)
+	return total, strings.Join(reasons, ", ")
+}
 
 // buildOptions are the choices a build takes.
 type buildOptions struct {
@@ -82,6 +110,13 @@ func buildTake(dir string, o buildOptions) (int, error) {
 		}
 		fmt.Printf("take: recorded %s (%d ms), building now %s\n",
 			recorded, p.Take.Start, time.Now().Format("2 January 2006 15:04"))
+		// A withheld run is a step with no text. Withholding is the right side
+		// to fail on, but a rule that withholds too eagerly would become a take
+		// full of unlabelled steps with nothing saying why, so the count and
+		// the reason are printed beside the take they belong to.
+		if n, why := withheldRuns(p.Events); n > 0 {
+			fmt.Printf("withheld: %d typing run(s) not recorded (%s)\n", n, why)
+		}
 	}
 
 	// The capture has to be the size the take says it is. When a cut does not
