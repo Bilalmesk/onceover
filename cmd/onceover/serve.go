@@ -351,6 +351,10 @@ func inlinePage(pagePath, jsPath string) ([]byte, error) {
 		return page, nil
 	}
 	end += i + len("</script>")
+	// A literal closing tag inside the script would end it early and truncate
+	// it, which is a page that renders and does nothing. It is escaped rather
+	// than trusted not to appear.
+	js = bytes.ReplaceAll(js, []byte("</script"), []byte("<\\/script"))
 	out := make([]byte, 0, len(page)+len(js)+32)
 	out = append(out, page[:i]...)
 	out = append(out, []byte("<script>\n")...)

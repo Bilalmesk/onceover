@@ -223,9 +223,10 @@ document.getElementById('lang').onclick = () => {
   document.getElementById('lang').textContent = ar ? 'English' : 'العربية';
 };
 </script>
-<!-- If the page's own script never runs, say so where it can be read: the app
-     asks this page what it is, and a script that failed to load should not look
-     like a script that ran and did nothing. -->
+<!-- The first script in the page, and the smallest: if this one runs and the
+     one after it does not, the difference is the wiring script and not the
+     document, and the app can tell those apart from outside. -->
+<script>window.__ocPage = 'document-script-ran';</script>
 <script src="/ui/live.js" onerror="window.__ocLive = 'load-error'"></script>
 </body>
 </html>

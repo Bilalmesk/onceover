@@ -30,6 +30,7 @@ jobs:
           url=$(grep -o 'http://[^ ]*token=[a-f0-9]*' /tmp/serve.log | head -1)
           if [ -z "$url" ]; then echo "no engine url"; cat /tmp/serve.log; exit 1; fi
           node scripts/pagecheck.mjs "$url"
+          node scripts/inlinecheck.mjs "$url"
 
   # The Windows layer is the part Linux cannot prove: screen capture through
   # GDI, and the low-level mouse and keyboard hooks. This job does not accept

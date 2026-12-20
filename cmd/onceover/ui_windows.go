@@ -245,6 +245,7 @@ func proveFlow(url, dir, uiDir string) (string, error) {
 		{"counters", "typeof window.__ocCounts"},
 		{"liveMarker", "String(window.__ocLive)"},
 		{"title", "document.title"},
+		{"pageScript", "String(window.__ocPage)"},
 		{"contentType", "document.contentType"},
 		{"userAgent", "navigator.userAgent"},
 		{"scriptLoads", "JSON.stringify(performance.getEntriesByType('resource').filter(function (e) { return /live\\.js/.test(e.name); }).map(function (e) { return {status: e.responseStatus, ms: Math.round(e.duration), bytes: e.transferSize}; }))"},
