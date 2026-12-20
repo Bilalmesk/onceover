@@ -15,6 +15,7 @@ import (
 	"github.com/Bilalmesk/onceover/internal/camera"
 	"github.com/Bilalmesk/onceover/internal/demo"
 	"github.com/Bilalmesk/onceover/internal/guide"
+	"github.com/Bilalmesk/onceover/internal/logline"
 	"github.com/Bilalmesk/onceover/internal/project"
 	"github.com/Bilalmesk/onceover/internal/redact"
 	"github.com/Bilalmesk/onceover/internal/render"
@@ -116,10 +117,11 @@ func buildTake(dir string, o buildOptions) (int, error) {
 		// to waste a quarter of the frame. A big window still gets 1080p.
 		ro.W, ro.H = clipSize(p.Take.Width, p.Take.Height)
 		cx, cy, cw, ch := render.CardGeometry(p.Take.Width, p.Take.Height, ro.W, ro.H, 30)
-		if !o.Quiet {
-			fmt.Printf("clip: source %dx%d -> card %dx%d at %d,%d in %dx%d\n",
-				p.Take.Width, p.Take.Height, cw, ch, cx, cy, ro.W, ro.H)
-		}
+		// Printed whether the build is quiet or not. The run reads this line to
+		// check the clip against the take, and a fact a check depends on cannot
+		// be silent: quiet is for the window's own progress, not for the
+		// numbers the proof is made of.
+		fmt.Println(logline.Card(p.Take.Width, p.Take.Height, cw, ch, cx, cy, ro.W, ro.H))
 		st, err := render.Clip(p, cam, tl, redact.Spans(p.Events), ro)
 		if err != nil {
 			return 0, fmt.Errorf("clip: %w", err)

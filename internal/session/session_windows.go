@@ -13,6 +13,7 @@ import (
 
 	"github.com/Bilalmesk/onceover/internal/capture"
 	"github.com/Bilalmesk/onceover/internal/events"
+	"github.com/Bilalmesk/onceover/internal/logline"
 	"github.com/Bilalmesk/onceover/internal/model"
 	"github.com/Bilalmesk/onceover/internal/window"
 )
@@ -81,8 +82,7 @@ func (s *Session) Stop() (*model.Take, error) {
 		// The cut rectangle is the drawn one made even, because the encoder
 		// cannot take an odd width: say both, so a one-pixel difference is
 		// explained by the line rather than left to be wondered about.
-		fmt.Printf("crop: the task happened in %q; the take is %d,%d %dx%d (the window as drawn is %d,%d %dx%d)\n",
-			targetTitle(evs), cut[0], cut[1], cut[2], cut[3], region[0], region[1], region[2], region[3])
+		fmt.Println(logline.Cut(targetTitle(evs), cut, region))
 		take.Width, take.Height = cut[2], cut[3]
 	case found:
 		fmt.Printf("crop: %v is not a usable region of the capture, so the take stays the whole screen\n", region)
@@ -136,8 +136,7 @@ func targetWindow(evs []model.Event) ([4]int, bool) {
 	if fr, ok := window.FrameRect(hwnd); ok {
 		x, y, w, h = fr[0], fr[1], fr[2], fr[3]
 	}
-	fmt.Printf("crop: the window is at %d,%d %dx%d as drawn (GetWindowRect says %d,%d %dx%d)\n",
-		x, y, w, h, plainX, plainY, plainW, plainH)
+	fmt.Println(logline.Drawn([4]int{x, y, w, h}, [4]int{plainX, plainY, plainW, plainH}))
 	// The window the task happened in is the one that was clicked in. A window
 	// that merely had focus - a console behind the work, the shell - is not a
 	// task, and cutting a take to it would be inventing one.

@@ -35,6 +35,14 @@ on the whole window.
   `source.mp4`, and nothing offers to recover it.
 - **The clip is silent.** No narration, no music.
 
+## Privacy
+
+- **Nothing is blurred yet.** The engine can blur a field in the clip and in the
+  step pictures, and it is driven by a flag on the typing event that nothing
+  sets: there is no key, no menu item and no detection of a password box. So a
+  take of a form records the form, and the honest sentence at the reveal is that
+  it does not redact anything yet.
+
 ## The guide
 
 - **A control with no name gets a description, not a name.** Names come from the

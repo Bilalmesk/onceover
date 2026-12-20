@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   linux:
     runs-on: ubuntu-22.04
@@ -360,6 +363,11 @@ jobs:
             throw "the clip does not look like the take's own picture: brightness $clipY against $shotY"
           }
 
+          # take.json's duration is the capture's own length (5708 ms on a real
+          # take) and the clip is shorter (4208 ms): the clip is trimmed to the
+          # clicks, so idle stretches are gone. Two different numbers, both
+          # right. Nothing to chase here.
+          #
           # The clip is the window's own shape, not a 16:9 frame with bars: the
           # card plus its margin, and nothing else. A 686x492 window inside a
           # 1600x900 frame is a third of the picture thrown away.
@@ -420,4 +428,37 @@ jobs:
           path: |
             selftest/
             built-from-the-window/
+            Onceover-Setup.exe
           if-no-files-found: warn
+
+  release:
+    # The one obvious download. A release, not a zip of build output: the
+    # installer attached to a release on the repository, so there is one thing
+    # to click and it is the app. It only runs when both jobs passed, so a
+    # release never exists for a build that did not work.
+    needs: [linux, windows]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-selftest
+      - name: publish it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ls -l Onceover-Setup.exe
+          # The release is deleted and made again on every build, so the tag,
+          # the notes and the binary always belong to the same commit. An asset
+          # overwritten under an old tag is a release that lies about what it is.
+          gh release delete v0.1.0 --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag 2>/dev/null || true
+          gh release create v0.1.0 --repo "$GITHUB_REPOSITORY" \
+            --title "Onceover 0.1.0" \
+            --notes-file docs/release-notes-0.1.0.md \
+            Onceover-Setup.exe
+          gh release view v0.1.0 --repo "$GITHUB_REPOSITORY" --json url,assets \
+            -q '"the installer is at " + .url, (.assets[] | "  " + .name + "  " + (.size|tostring) + " bytes")'
