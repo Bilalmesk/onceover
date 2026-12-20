@@ -17,6 +17,15 @@ What it checks, in the order a person would:
   5. nothing is drawn outside the card, sampled in the first, middle and last
      frame rather than judged from a contact sheet, and measured as what is
      outside the card rather than as the frame's average.
+  6. where the build put each step's moment, against where the take's own video
+     changes at that step's control - the source, not the clip, because the
+     clip's first change at a step is the zoom to the shot.
+
+Known hole, recorded rather than dropped: the clip-side check that used to
+measure step onsets went away when this moved to the source, and with it the
+only thing that would notice a step whose moment falls while the camera is
+moving. A step can be exactly on its action and still land mid-zoom; that is a
+design problem, not a timing one, and nothing checks for it today.
 """
 
 import argparse
