@@ -110,6 +110,14 @@ type Recorder struct {
 	keysSeen  int64
 	mouseSeen int64
 
+	// nextID numbers the events in the take. typeID is the identity reserved
+	// for the run of typing that is still being collected, and answers holds a
+	// tree answer that arrived before its event existed.
+	nextID      int64
+	typeID      int64
+	answers     map[int64]treeAnswer
+	outstanding int64
+
 	mouseHook uintptr
 	keyHook   uintptr
 	threadID  uint32
@@ -125,12 +133,21 @@ type Recorder struct {
 	stopAsk chan struct{}
 }
 
-// nameQuery is a click waiting for the accessibility tree to say what was hit.
-// The hook itself must return in milliseconds, so the question is asked on
-// another thread and the answer is written back onto the event.
+// nameQuery is an event waiting for the accessibility tree to say what it
+// acted on. The hook itself must return in milliseconds, so the question is
+// asked on another thread and the answer is written back onto the event, by
+// the event's own ID.
 type nameQuery struct {
-	x, y int
-	t    int64
+	id    int64
+	x, y  int
+	field bool // the event is a run of typing, which may not be written yet
+}
+
+// treeAnswer is what the accessibility tree said about the control at a point.
+type treeAnswer struct {
+	name string
+	rect [4]int
+	ok   bool
 }
 
 var (
@@ -142,7 +159,8 @@ var (
 // collecting; Stop must be called to unhook and read the events.
 func Start(originX, originY int) (*Recorder, error) {
 	r := &Recorder{originX: originX, originY: originY, done: make(chan struct{}),
-		names: make(chan nameQuery, 64), stopAsk: make(chan struct{}, 1)}
+		names: make(chan nameQuery, 64), stopAsk: make(chan struct{}, 1),
+		answers: map[int64]treeAnswer{}}
 	ready := make(chan error, 1)
 	go r.nameWorker()
 	go r.stopWatcher()
@@ -198,19 +216,22 @@ func Start(originX, originY int) (*Recorder, error) {
 	return r, nil
 }
 
-func (r *Recorder) add(e model.Event) {
+// add writes an event and returns the identity it was given, so the tree's
+// answer can be attached to it whenever it arrives.
+func (r *Recorder) add(e model.Event) int64 {
 	r.mu.Lock()
+	if e.ID == 0 {
+		e.ID = r.newIDLocked()
+	}
+	id := e.ID
 	r.ev = append(r.ev, e)
 	r.mu.Unlock()
+	return id
 }
 
-func (r *Recorder) flushTyping() {
-	if len(r.typing) == 0 {
-		return
-	}
-	text := string(r.typing)
-	r.typing = r.typing[:0]
-	r.add(model.Event{T: r.typeAt, Type: "type", X: r.typeX, Y: r.typeY, Text: text})
+func (r *Recorder) newIDLocked() int64 {
+	r.nextID++
+	return r.nextID
 }
 
 func (r *Recorder) flushTypingLoop() {
@@ -237,7 +258,14 @@ func (r *Recorder) flushTypingLocked() {
 	}
 	text := string(r.typing)
 	r.typing = r.typing[:0]
-	r.ev = append(r.ev, model.Event{T: r.typeAt, Type: "type", X: r.typeX, Y: r.typeY, Text: text})
+	id := r.typeID
+	r.typeID = 0
+	e := model.Event{T: r.typeAt, Type: "type", X: r.typeX, Y: r.typeY, Text: text, ID: id}
+	if a, ok := r.answers[id]; ok {
+		r.applyTreeAnswer(&e, a)
+		delete(r.answers, id)
+	}
+	r.ev = append(r.ev, e)
 }
 
 func (r *Recorder) pollForeground() {
@@ -290,6 +318,16 @@ func (r *Recorder) Stop() []model.Event {
 		r.mu.Lock()
 		r.flushTypingLocked()
 		r.mu.Unlock()
+		// An answer still on its way belongs to this take: the last thing a
+		// person typed is exactly the field the guide has to name, and a
+		// recording stopped a moment after the typing would otherwise lose it.
+		deadline := time.Now().Add(1500 * time.Millisecond)
+		for time.Now().Before(deadline) {
+			if atomic.LoadInt64(&r.outstanding) == 0 {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
 		if r.threadID != 0 {
 			procPostThreadMessage.Call(uintptr(r.threadID), 0x0012 /* WM_QUIT */, 0, 0)
 		}
@@ -325,8 +363,8 @@ func mouseProc(nCode int32, wParam uintptr, lParam uintptr) uintptr {
 					button = 2
 				}
 				r.lastClick = now
-				r.add(model.Event{T: now, Type: "click", X: x, Y: y, Button: button})
-				r.askName(int(ms.Pt.X), int(ms.Pt.Y), now)
+				id := r.add(model.Event{T: now, Type: "click", X: x, Y: y, Button: button})
+				r.askName(id, int(ms.Pt.X), int(ms.Pt.Y), false)
 			case wmMouseWheel:
 				delta := int(int16(ms.MouseData >> 16))
 				r.add(model.Event{T: now, Type: "scroll", X: x, Y: y, DY: delta / 120})
@@ -361,15 +399,25 @@ func keyProc(nCode int32, wParam uintptr, lParam uintptr) uintptr {
 				ch, text = charForVK(kb.VkCode, held(vkShift))
 			}
 			if text && ch >= 32 {
+				// The first character of a run is where the field is asked
+				// about: the pointer is on the control the person is typing
+				// into, and the run is one event, so it is asked once.
+				var askID int64
+				var askX, askY int
 				r.mu.Lock()
 				if len(r.typing) == 0 {
-					r.typeAt = now
 					cx, cy := cursor()
+					r.typeAt = now
 					r.typeX, r.typeY = cx-r.originX, cy-r.originY
+					r.typeID = r.newIDLocked()
+					askID, askX, askY = r.typeID, cx, cy
 				}
 				r.typing = append(r.typing, ch)
 				r.typeAt = now
 				r.mu.Unlock()
+				if askID != 0 {
+					r.askName(askID, askX, askY, true)
+				}
 			} else if isModifier(kb.VkCode) {
 				// A modifier on its own is not a step in a task.
 			} else {
@@ -639,16 +687,20 @@ func Describe(ev []model.Event) string {
 	return strings.TrimSpace(b.String())
 }
 
-// askName queues a click for the accessibility tree. It never blocks: the hook
-// is on a thread with a deadline, and a slow answer is worth less than a hook
-// that keeps working.
-func (r *Recorder) askName(x, y int, t int64) {
-	if r.names == nil {
+// askName queues an event for the accessibility tree. It never blocks: the
+// hook is on a thread with a deadline, and a slow answer is worth less than a
+// hook that keeps working.
+func (r *Recorder) askName(id int64, x, y int, field bool) {
+	if r.names == nil || id == 0 {
 		return
 	}
+	atomic.AddInt64(&r.outstanding, 1)
 	select {
-	case r.names <- nameQuery{x: x, y: y, t: t}:
+	case r.names <- nameQuery{id: id, x: x, y: y, field: field}:
 	default:
+		// The queue is full: an answer nobody is waiting for is worth less than
+		// a queue that never blocks the hook.
+		atomic.AddInt64(&r.outstanding, -1)
 	}
 }
 
@@ -658,33 +710,67 @@ func (r *Recorder) nameWorker() {
 	for {
 		select {
 		case <-r.done:
-			return
-		case q := <-r.names:
-			// A click in this app's own window is the operator stopping the
-			// recording, not part of the task. It is marked here, where the
-			// window under the point is the real one, and dropped when the take
-			// is cut.
-			ours := window.IsOurWindowAt(q.x, q.y)
-			name, rect, ok := window.ControlAt(q.x, q.y)
-			r.mu.Lock()
-			for i := len(r.ev) - 1; i >= 0; i-- {
-				if r.ev[i].T == q.t && r.ev[i].Type == "click" {
-					if ours {
-						r.ev[i].Drop = true
-						break
-					}
-					if ok {
-						if name != "" {
-							r.ev[i].Name = name
-						}
-						if rect != [4]int{} {
-							r.ev[i].Rect = []int{rect[0] - r.originX, rect[1] - r.originY, rect[2], rect[3]}
-						}
-					}
-					break
+			// Anything already queued was asked before the take ended, so it is
+			// answered before the worker stops rather than thrown away.
+			for {
+				select {
+				case q := <-r.names:
+					r.answer(q)
+				default:
+					return
 				}
 			}
-			r.mu.Unlock()
+		case q := <-r.names:
+			r.answer(q)
 		}
+	}
+}
+
+// answer asks the tree and attaches what it said to the event that asked.
+func (r *Recorder) answer(q nameQuery) {
+	defer atomic.AddInt64(&r.outstanding, -1)
+
+	// A click in this app's own window is the operator stopping the recording,
+	// not part of the task. It is marked here, where the window under the point
+	// is the real one, and dropped when the take is cut.
+	ours := window.IsOurWindowAt(q.x, q.y)
+	name, rect, ok := window.ControlAt(q.x, q.y)
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := len(r.ev) - 1; i >= 0; i-- {
+		if r.ev[i].ID != q.id {
+			continue
+		}
+		if ours {
+			r.ev[i].Drop = true
+		} else if ok {
+			r.applyTreeAnswer(&r.ev[i], treeAnswer{name: name, rect: rect, ok: ok})
+		}
+		return
+	}
+	if q.field {
+		// The run of typing has not been written yet: the answer waits for it.
+		r.answers[q.id] = treeAnswer{name: name, rect: rect, ok: ok}
+	}
+}
+
+// applyTreeAnswer writes what the tree said onto an event. Rect is moved into
+// the capture's own space, and a typed run gets the control as its field: that
+// rectangle is where the text went, which is what the guide names and what the
+// redactor hides.
+func (r *Recorder) applyTreeAnswer(e *model.Event, a treeAnswer) {
+	if !a.ok {
+		return
+	}
+	if a.name != "" {
+		e.Name = a.name
+	}
+	if a.rect == [4]int{} {
+		return
+	}
+	e.Rect = []int{a.rect[0] - r.originX, a.rect[1] - r.originY, a.rect[2], a.rect[3]}
+	if e.Type == "type" {
+		e.Field = e.Rect
 	}
 }

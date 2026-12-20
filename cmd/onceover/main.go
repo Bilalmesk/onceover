@@ -31,6 +31,8 @@ func main() {
 		cmdServe(os.Args[2:])
 	case "selftest":
 		cmdSelftest(os.Args[2:])
+	case "probe":
+		cmdProbe(os.Args[2:])
 	case "version":
 		fmt.Println("onceover", version)
 	default:
