@@ -88,7 +88,7 @@ step says what was done - `Click in Notepad` - rather than `Click here`.
 
 - **Digits stay Western in both languages**, including inside Arabic text: 7 خطوات, 15.9 ثانية, 1920x1080. The interface is full of sizes, resolutions and timestamps, and Western digits read faster in a mixed line.
 - **Control names are never translated.** A step that says `Click "Save & export"` keeps the English in quotes in Arabic too, because that is the text the reader will see on their own screen. The sentence around it is translated; the quoted label is not.
-- Arabic strings are written by me, not by a native speaker. They are reviewed before anything ships.
+- Arabic strings are written by me, not by a native speaker. They are reviewed before anything ships, from one generated page: `docs/arabic-review.md`, written by `scripts/strings.mjs` and checked in CI so it cannot drift from the app.
 
 ## What the Windows runner told us
 

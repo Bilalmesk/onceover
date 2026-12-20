@@ -144,7 +144,7 @@
   // stop key did while the window was out of the way: there is one build and one
   // place that starts it, so the two cannot disagree.
   async function waitForBuild() {
-    setText('takeMeta', 'building the clip, the guide and the walkthrough');
+    setText('takeMeta', tr('building'));
     for (let i = 0; i < 240; i++) {
       await new Promise((r) => setTimeout(r, 1000));
       let st;
@@ -222,7 +222,7 @@
       try {
         const s = await call('/api/status');
         if (s.recording) {
-          setText('takeMeta', 'finishing the recording');
+          setText('takeMeta', tr('finishing'));
           await call('/api/session/stop', 'POST');
           setRecording(false);
           clearInterval(timer);

@@ -476,6 +476,9 @@ func wndProc(h uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 	case wmAppTask:
 		runUITask()
 		return 0
+	case wmTray:
+		trayClicked(lparam)
+		return 0
 	case 0x0005: // WM_SIZE
 		if controller != nil {
 			resize()
@@ -485,6 +488,7 @@ func wndProc(h uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 		procPostQuitMessage.Call(0)
 		return 0
 	case 0x0010: // WM_CLOSE
+		HideTrayNotice()
 		shutdown()
 		procDestroyWindow.Call(h)
 		if onCloseFn != nil {

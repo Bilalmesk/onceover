@@ -153,6 +153,9 @@ func (e *engine) routes(mux *http.ServeMux) {
 		e.mu.Lock()
 		e.sess, e.recName, e.recStart, e.stage, e.lastErr = s, name, time.Now(), "recording", ""
 		e.mu.Unlock()
+		// Something on screen says how to stop, for as long as the take lasts:
+		// the window is minimised, so the notification area is all there is.
+		appShowRecordingNotice(e.stopFromKey)
 		writeJSON(w, map[string]any{"recording": true, "take": name})
 	})
 
@@ -230,6 +233,7 @@ func (e *engine) stopRecording() (string, error) {
 	e.sess = nil
 	e.stage = "finishing the recording"
 	e.mu.Unlock()
+	appHideRecordingNotice()
 
 	// The capture ends inside Stop, and the window comes back after it: the
 	// restore must not be in the last frames of the take, and the cut to the

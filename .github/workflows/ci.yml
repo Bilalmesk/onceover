@@ -31,6 +31,11 @@ jobs:
           if [ -z "$url" ]; then echo "no engine url"; cat /tmp/serve.log; exit 1; fi
           node scripts/pagecheck.mjs "$url"
           node scripts/inlinecheck.mjs "$url"
+      # Every string a person can read, in both languages, in one file: the
+      # Arabic is written by the agent that built the app and reviewed by the
+      # person who will use it, in one sitting. Generated, so it cannot drift.
+      - name: the strings for review
+        run: node scripts/strings.mjs --check
 
   # The Windows layer is the part Linux cannot prove: screen capture through
   # GDI, and the low-level mouse and keyboard hooks. This job does not accept
