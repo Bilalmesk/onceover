@@ -109,6 +109,12 @@ func checkLeftEdge(dir string, region [4]int, found bool) ([4]int, string) {
 		return region, ""
 	}
 	asked := region
+	if region[0] < 2 {
+		// A maximised window has no column outside it. Saying so is the honest
+		// answer; passing by default would make the check worthless on the
+		// commonest window state there is.
+		return region, logline.EdgeNoOutside(region)
+	}
 	percent, err := capture.LeftEdgePercent(dir, region)
 	if err != nil {
 		return region, logline.EdgeUnknown(err)

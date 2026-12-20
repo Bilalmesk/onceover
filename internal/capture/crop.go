@@ -81,6 +81,7 @@ func CropTake(dir string, o CropOptions, evs []model.Event) ([4]int, error) {
 	}
 
 	take.Width, take.Height = region[2], region[3]
+	take.Crop = []int{region[0], region[1], region[2], region[3]}
 	if err := writeTake(dir, take); err != nil {
 		return none, err
 	}

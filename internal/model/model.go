@@ -74,7 +74,13 @@ type Take struct {
 	Start     int64  `json:"start_epoch_ms"`
 	OS        string `json:"os"`
 	Source    string `json:"source"` // how frames were captured
-	App       string `json:"app,omitempty"`
+	// Crop is the region the capture was cut to, in the original capture's own
+	// pixels, after the edge check moved it. It is written down because the
+	// events, the guide's crops and the clip all have to agree about which
+	// pixels the take is, and a correction that only the clip knows about is a
+	// guide cropped four pixels away from its own video.
+	Crop []int  `json:"crop,omitempty"`
+	App  string `json:"app,omitempty"`
 }
 
 // LoadEvents reads events.jsonl and returns them sorted by time.
