@@ -187,7 +187,6 @@ if ($recButton.Typed -notmatch '^type "":') {
 # events.jsonl, which is the thing that gets copied, sent and archived.
 AssertTakeFileKeepsNothing $recSecret.TakeDir "hunter2" "record-secret"
 AssertTakeFileKeepsNothing $recButton.TakeDir "hunter2" "record-button"
-AssertTakeFileKeepsNothing $recChrome.TakeDir "hunter2" "record-chromium"
 $winFormsBy = if ($askSecret.Msaa -match 'protected=true') { "MSAA" } else { "UI Automation" }
 Write-Host "a Win32 password box is seen as private by $winFormsBy"
 
@@ -256,5 +255,6 @@ if ($recChrome.Typed -notmatch 'sensitive=true') {
 if ($recChrome.Typed -notmatch 'because="password"') {
   throw "a Chromium password run was withheld, but not because a tree called it private: $($recChrome.Typed)"
 }
+AssertTakeFileKeepsNothing $recChrome.TakeDir "hunter2" "record-chromium"
 
 Write-Host "PASS: a password box is private in a Win32 control ($winFormsBy) and in Chromium ($($chromeBy -join ', ')), and neither take keeps the text"
