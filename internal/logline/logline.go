@@ -41,17 +41,17 @@ func Cut(title string, cut, drawn [4]int) string {
 // was the window's, it was the desktop and was moved in, or it is still the
 // desktop - and it carries both rectangles, because "moved in 4 px" without the
 // window's own rectangle is a number nobody can check.
-func Edge(asked, used [4]int, moved, percent int) string {
+func Edge(asked, used [4]int, moved, percent, distinct, away int) string {
 	switch {
 	case moved == 0:
-		return fmt.Sprintf("crop: the take's left edge is the window's own at x=%d (the column outside it differs on %d%% of rows; the window is at %d,%d %dx%d)",
-			used[0], 100-percent, asked[0], asked[1], asked[2], asked[3])
+		return fmt.Sprintf("crop: the take's left edge is the window's own at x=%d (the column outside it differs on %d%% of rows, the edge has %d colours, and it matches the desktop elsewhere on %d%% of rows; the window is at %d,%d %dx%d)",
+			used[0], 100-percent, distinct, away, asked[0], asked[1], asked[2], asked[3])
 	case percent < 90:
-		return fmt.Sprintf("crop: the take's left edge was the desktop, so it moved in %d px: the window is at %d,%d %dx%d and the take is %d,%d %dx%d (the column outside it now differs on %d%% of rows)",
-			moved, asked[0], asked[1], asked[2], asked[3], used[0], used[1], used[2], used[3], 100-percent)
+		return fmt.Sprintf("crop: the take's left edge was the desktop, so it moved in %d px: the window is at %d,%d %dx%d and the take is %d,%d %dx%d (the column outside it now differs on %d%% of rows, the edge has %d colours, and it matches the desktop elsewhere on %d%% of rows)",
+			moved, asked[0], asked[1], asked[2], asked[3], used[0], used[1], used[2], used[3], 100-percent, distinct, away)
 	default:
-		return fmt.Sprintf("crop: the take's left edge is still the desktop after %d px: the window is at %d,%d %dx%d and the take is %d,%d %dx%d (the column outside it matches on %d%% of rows)",
-			moved, asked[0], asked[1], asked[2], asked[3], used[0], used[1], used[2], used[3], percent)
+		return fmt.Sprintf("crop: the take's left edge is still the desktop after %d px: the window is at %d,%d %dx%d and the take is %d,%d %dx%d (the column outside it matches on %d%% of rows, the edge has %d colours, and it matches the desktop elsewhere on %d%% of rows)",
+			moved, asked[0], asked[1], asked[2], asked[3], used[0], used[1], used[2], used[3], percent, distinct, away)
 	}
 }
 

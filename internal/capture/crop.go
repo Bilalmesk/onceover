@@ -269,13 +269,21 @@ func lastLine(b []byte) string {
 // defect this measures: four columns of wallpaper at the edge of a clip that
 // every screenshot of it hides, because the guide crops to the control and
 // never shows the frame.
-func LeftEdgePercent(dir string, region [4]int) (int, error) {
+// LeftEdge tells two things about the left edge of a region: how often its
+// first column matches the column just outside it, and how many distinct
+// colours that column has.
+//
+// The first number alone is a coin toss at a window with rounded corners or a
+// translucent edge - half the rows agree with the desktop and half do not. The
+// second is the one that decides: a window's border is one colour down its
+// height, and wallpaper is not.
+func LeftEdge(dir string, region [4]int, frameWidth int) (percent, distinct, away int, err error) {
 	if region[0] < 2 || region[2] < 1 || region[3] < 1 {
-		return 0, fmt.Errorf("no column outside %v to compare with", region)
+		return 0, 0, 0, fmt.Errorf("no column outside %v to compare with", region)
 	}
 	ff, err := ffmpegTool()
 	if err != nil {
-		return 0, err
+		return 0, 0, 0, err
 	}
 	// A yuv420p source cannot be cropped at an odd column - the chroma is
 	// halved - so the strip starts at an even column and the two columns that
@@ -297,7 +305,7 @@ func LeftEdgePercent(dir string, region [4]int) (int, error) {
 	}
 	rows := region[3] &^ 1
 	if rows < 1 {
-		return 0, fmt.Errorf("no rows in %v to compare", region)
+		return 0, 0, 0, fmt.Errorf("no rows in %v to compare", region)
 	}
 	cmd := exec.Command(ff, "-v", "error", "-i", filepath.Join(dir, "source.mp4"),
 		"-frames:v", "1",
@@ -305,19 +313,71 @@ func LeftEdgePercent(dir string, region [4]int) (int, error) {
 		"-f", "rawvideo", "-pix_fmt", "rgb24", "-")
 	out, err := cmd.Output()
 	if err != nil {
-		return 0, fmt.Errorf("read the frame's edge: %w", err)
+		return 0, 0, 0, fmt.Errorf("read the frame's edge: %w", err)
 	}
 	const row = 4 * 3
 	if len(out) < row*rows {
-		return 0, fmt.Errorf("the edge strip is %d bytes, wanted %d", len(out), row*rows)
+		return 0, 0, 0, fmt.Errorf("the edge strip is %d bytes, wanted %d", len(out), row*rows)
 	}
 	same := 0
+	seen := map[uint32]bool{}
 	for y := 0; y < rows; y++ {
 		a := out[y*row+idx*3 : y*row+idx*3+3]
 		b := out[y*row+(idx+1)*3 : y*row+(idx+1)*3+3]
 		if a[0] == b[0] && a[1] == b[1] && a[2] == b[2] {
 			same++
 		}
+		seen[uint32(a[0])<<16|uint32(a[1])<<8|uint32(a[2])] = true
 	}
-	return same * 100 / rows, nil
+	// And the same column against a column of desktop well away from the
+	// window, on the far side of it: if the edge is the desktop, it looks like
+	// the desktop is looking elsewhere on the same frame.
+	awayPct := 0
+	awayX := region[0] + region[2] + 10
+	if awayX >= frameWidth {
+		awayX = region[0] - 10
+	}
+	if awayX >= 0 && awayX < frameWidth && awayX != region[0] {
+		if strip, err := readColumn(ff, dir, awayX, y0, rows); err == nil {
+			matches := 0
+			for y := 0; y < rows; y++ {
+				a := out[y*row+idx*3 : y*row+idx*3+3]
+				b := strip[y*3 : y*3+3]
+				if a[0] == b[0] && a[1] == b[1] && a[2] == b[2] {
+					matches++
+				}
+			}
+			awayPct = matches * 100 / rows
+		}
+	}
+	return same * 100 / rows, len(seen), awayPct, nil
+}
+
+// readColumn is one column of one frame as rgb24, for comparing two places on
+// the same picture.
+func readColumn(ff, dir string, x, y, rows int) ([]byte, error) {
+	x0 := x
+	if x0%2 != 0 {
+		x0--
+	}
+	cmd := exec.Command(ff, "-v", "error", "-i", filepath.Join(dir, "source.mp4"),
+		"-frames:v", "1",
+		"-vf", fmt.Sprintf("crop=2:%d:%d:%d", rows, x0, y),
+		"-f", "rawvideo", "-pix_fmt", "rgb24", "-")
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, err
+	}
+	if len(out) < rows*6 {
+		return nil, fmt.Errorf("the column is %d bytes, wanted %d", len(out), rows*6)
+	}
+	col := make([]byte, rows*3)
+	off := 0
+	if x != x0 {
+		off = 3
+	}
+	for y := 0; y < rows; y++ {
+		copy(col[y*3:y*3+3], out[y*6+off:y*6+off+3])
+	}
+	return col, nil
 }

@@ -70,7 +70,7 @@ func (s *Session) Stop() (*model.Take, error) {
 	// is a few pixels wide carries a strip of the desktop into a video of
 	// somebody's work. So the take's own left edge is checked against the
 	// pixels beside it, and moved inwards when it is the desktop.
-	region, edgeLine := checkLeftEdge(s.dir, region, found)
+	region, edgeLine := checkLeftEdge(s.dir, region, found, take.Width)
 	if edgeLine != "" {
 		fmt.Println(edgeLine)
 	}
@@ -104,7 +104,7 @@ func (s *Session) Stop() (*model.Take, error) {
 // and returns the line that says what it found. It moves in twos, because the
 // encoder cannot take an odd width, and it gives up rather than eating the
 // window when the check never comes back clean.
-func checkLeftEdge(dir string, region [4]int, found bool) ([4]int, string) {
+func checkLeftEdge(dir string, region [4]int, found bool, width int) ([4]int, string) {
 	if !found || region[2] <= 0 {
 		return region, ""
 	}
@@ -115,22 +115,27 @@ func checkLeftEdge(dir string, region [4]int, found bool) ([4]int, string) {
 		// commonest window state there is.
 		return region, logline.EdgeNoOutside(region)
 	}
-	percent, err := capture.LeftEdgePercent(dir, region)
+	percent, distinct, away, err := capture.LeftEdge(dir, region, width)
 	if err != nil {
 		return region, logline.EdgeUnknown(err)
 	}
 	moved := 0
-	for percent >= 90 && moved < 6 && region[2] > 320 {
+	// The desktop is the edge when the column outside it matches it, or when
+	// the column is a picture rather than a border: a window's edge is one
+	// colour down its height, and wallpaper is many. Either test alone is
+	// weak - a rounded corner makes the first a coin toss - so both are used
+	// and both are printed.
+	for (percent >= 90 || distinct > 24) && moved < 6 && region[2] > 320 {
 		region[0] += 2
 		region[2] -= 2
 		moved += 2
-		p, err := capture.LeftEdgePercent(dir, region)
+		p, d, a, err := capture.LeftEdge(dir, region, width)
 		if err != nil {
 			return region, logline.EdgeUnknown(err)
 		}
-		percent = p
+		percent, distinct, away = p, d, a
 	}
-	return region, logline.Edge(asked, region, moved, percent)
+	return region, logline.Edge(asked, region, moved, percent, distinct, away)
 }
 
 // targetTitle is the window the person spent the take in: the title that was in

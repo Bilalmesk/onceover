@@ -175,7 +175,7 @@ func TestLeftEdgePercentSeesTheDesktopBehind(t *testing.T) {
 	}
 
 	// Starting inside the desktop: every row matches the column outside it.
-	desktop, err := LeftEdgePercent(dir, [4]int{20, 0, 100, 100})
+	desktop, _, _, err := LeftEdge(dir, [4]int{20, 0, 100, 100}, 320)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +185,7 @@ func TestLeftEdgePercentSeesTheDesktopBehind(t *testing.T) {
 
 	// Starting on the window's own edge: the column outside is the desktop and
 	// the column inside is the window, so almost no row matches.
-	window, err := LeftEdgePercent(dir, [4]int{40, 0, 100, 100})
+	window, _, _, err := LeftEdge(dir, [4]int{40, 0, 100, 100}, 320)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +197,7 @@ func TestLeftEdgePercentSeesTheDesktopBehind(t *testing.T) {
 	// is made even for the encoder: 493 rows, from an odd row. The filter
 	// rounds both, and a measurement that then asked for more rows than the
 	// strip has would report itself broken instead of reporting the edge.
-	odd, err := LeftEdgePercent(dir, [4]int{40, 1, 100, 101})
+	odd, _, _, err := LeftEdge(dir, [4]int{40, 1, 100, 101}, 320)
 	if err != nil {
 		t.Fatalf("an odd rectangle could not be measured: %v", err)
 	}
