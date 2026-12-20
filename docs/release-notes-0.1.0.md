@@ -15,6 +15,10 @@ Windows shows its "unknown publisher" warning the first time you run it.
 - Builds the clip, the guide and the walkthrough from that one recording.
 - Names each step from the control that was clicked, and reads typed text off
   the keyboard so the guide tells the reader what to type.
+- Takes the window and nothing else. The recording is cut to the window's own
+  rectangle, a pixel inside it, so nothing behind the window can show at the
+  edge: a take can be one pixel a side smaller than the window as drawn, and
+  that is the trade - a pixel nobody sees against a desktop nobody should.
 - Speaks English and Arabic, with the window laid out right to left in Arabic.
 
 ## What it does not do yet
