@@ -170,24 +170,32 @@ def frame_diffs(clip, card, size=32):
             for i in range(len(frames) - 1)]
 
 
-def onset(diffs, ms, fps, span_ms=900, quiet=6, thr=2.0):
+def onset(diffs, ms, fps, span_ms=900, quiet=6):
     """Where the step's action starts showing in the picture, in clip ms.
 
-    The first frame that changes after a run of still ones, nearest the step's
-    moment: an action's consequence begins at a frame, and the biggest
-    single-frame difference is as likely to be the middle of a menu opening as
-    its start. Returns (clip_ms, off_ms) or None when nothing changed.
+    The frame whose change rises furthest above the frames just before it,
+    nearest the step's moment. The version before this one wanted the frames
+    before it to be flatly still, and that made the answer depend on how long
+    the clip's head was: a build with a longer head had something in the quiet
+    window, the real onset was skipped, and the check reported a change 800 ms
+    away from the one it meant. A rise is measured against its own neighbours,
+    so it does not care what the head looks like.
+
+    Returns (clip_ms, off_ms) or None when nothing changed.
     """
     half = int(span_ms * fps / 1000.0)
     mid = int(ms * fps / 1000.0)
     lo, hi = max(0, mid - half), min(len(diffs), mid + half)
-    found = []
+    best, score = None, 0.0
     for i in range(lo, hi):
-        if diffs[i] >= thr and all(x < thr for x in diffs[max(0, i - quiet):i]):
-            found.append(i)
-    if not found:
+        before = diffs[max(0, i - quiet):i]
+        if not before:
+            continue
+        rise = diffs[i] - max(before)
+        if rise > score:
+            best, score = i, rise
+    if best is None or score < 2.0:
         return None
-    best = min(found, key=lambda i: abs(i * 1000.0 / fps - ms))
     at = best * 1000.0 / fps
     return at, at - ms
 
@@ -359,7 +367,11 @@ def main(argv):
     for name, ok, detail in checks:
         say(name, ok, detail)
 
-    if parsed["card"] is None:
+    if parsed["card"] is None or card is None:
+        # A log without the crop line is a build that never said where the
+        # window was, and a check that cannot read the geometry has nothing to
+        # measure. It failed above; this stops here rather than crashing on the
+        # None that says so.
         print("\n%d check(s) failed" % len(failures), flush=True)
         return 1
     vw, vh = parsed["card"][0], parsed["card"][1]
