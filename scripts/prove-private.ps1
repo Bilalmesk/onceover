@@ -42,7 +42,7 @@ function RunProbe([string[]]$probeArgs, [string]$tag) {
   $out = if (Test-Path $log) { Get-Content $log -Raw } else { "" }
   Write-Host "--- probe $($probeArgs -join ' ') ($tag) ---"
   Write-Host $out
-  if ($p.ExitCode -ne 0) { throw "the probe exited $($p.ExitCode) for $tag: $out" }
+  if ($p.ExitCode -ne 0) { throw "the probe exited $($p.ExitCode) for ${tag}: $out" }
   $msaa = ($out -split "`n" | Where-Object { $_ -match ': msaa ' } | Select-Object -First 1)
   $uia = ($out -split "`n" | Where-Object { $_ -match ': uia ' } | Select-Object -First 1)
   $dpi = ($out -split "`n" | Where-Object { $_ -match ': dpi ' } | Select-Object -First 1)

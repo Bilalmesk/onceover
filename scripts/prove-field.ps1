@@ -61,7 +61,7 @@ function AssertTypedFieldNamed([string]$out, [string]$rect, [string]$name) {
   $want = $rect -split ',' | ForEach-Object { [int]$_ }
   for ($i = 0; $i -lt 4; $i++) {
     if ([math]::Abs($got[$i] - $want[$i]) -gt 4) {
-      throw "the typed field's rectangle is $($got -join ',') but the control is at $rect: $typeLine"
+      throw "the typed field's rectangle is $($got -join ',') but the control is at ${rect}: $typeLine"
     }
   }
   Write-Host "the field rectangle $($got -join ',') matches the control at $rect, within 4 px"
