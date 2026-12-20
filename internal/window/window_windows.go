@@ -54,6 +54,13 @@ var (
 	procGetForeground      = user32.NewProc("GetForegroundWindow")
 	procBringToTop         = user32.NewProc("BringWindowToTop")
 	procGetGUIThreadInfo   = user32.NewProc("GetGUIThreadInfo")
+	procWindowFromPoint    = user32.NewProc("WindowFromPoint")
+	procGetClassName       = user32.NewProc("GetClassNameW")
+	procGetWindowText      = user32.NewProc("GetWindowTextW")
+	procGetWindowThreadPID = user32.NewProc("GetWindowThreadProcessId")
+	procGetCursorPos       = user32.NewProc("GetCursorPos")
+	procSetWindowPos       = user32.NewProc("SetWindowPos")
+	procGetParent          = user32.NewProc("GetParent")
 
 	procCoInitializeEx = ole32.NewProc("CoInitializeEx")
 	procCoUninitialize = ole32.NewProc("CoUninitialize")
@@ -984,4 +991,143 @@ func ClientOrigin() (x, y int, scale float64, ok bool) {
 // coordinate the app has already computed.
 func MakeDPIAware() {
 	procSetProcessDPIAware.Call()
+}
+
+// classOf and titleOf name a window, so a log line can say which one it means.
+func classOf(h uintptr) string {
+	var b [256]uint16
+	n, _, _ := procGetClassName.Call(h, uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)))
+	return string(utf16Slice(b[:n]))
+}
+
+func titleOf(h uintptr) string {
+	var b [256]uint16
+	n, _, _ := procGetWindowText.Call(h, uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)))
+	return string(utf16Slice(b[:n]))
+}
+
+func utf16Slice(b []uint16) []rune {
+	out := make([]rune, 0, len(b))
+	for _, v := range b {
+		if v == 0 {
+			break
+		}
+		out = append(out, rune(v))
+	}
+	return out
+}
+
+// CursorPos is where the pointer is, in screen pixels.
+func CursorPos() (int, int, bool) {
+	var pt struct{ X, Y int32 }
+	if r, _, _ := procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt))); r == 0 {
+		return 0, 0, false
+	}
+	return int(pt.X), int(pt.Y), true
+}
+
+// WindowUnder names the window the system would give a click at that point to.
+// If it is not ours, nothing about focusing our window will help.
+func WindowUnder(x, y int) (h uintptr, class, title string, pid uint32) {
+	packed := uintptr(uint64(uint32(x)) | uint64(uint32(y))<<32)
+	h, _, _ = procWindowFromPoint.Call(packed)
+	if h == 0 {
+		return 0, "", "", 0
+	}
+	procGetWindowThreadPID.Call(h, uintptr(unsafe.Pointer(&pid)))
+	return h, classOf(h), titleOf(h), pid
+}
+
+// OurWindows lists the frame and the children it owns, so a log line can say
+// which handle the page actually is.
+func OurWindows() []string {
+	out := []string{fmt.Sprintf("frame 0x%x %s %q", hwnd, classOf(hwnd), titleOf(hwnd))}
+	var after uintptr
+	for i := 0; i < 20; i++ {
+		c, _, _ := procFindWindowEx.Call(hwnd, after, 0, 0)
+		if c == 0 {
+			break
+		}
+		out = append(out, fmt.Sprintf("child 0x%x %s %q", c, classOf(c), titleOf(c)))
+		after = c
+	}
+	return out
+}
+
+// SetTopmost puts the window above everything else, or back in the normal
+// order. A console left in front of the app is the ordinary reason a click at
+// the right point reaches the wrong window.
+func SetTopmost(on bool) {
+	if hwnd == 0 {
+		return
+	}
+	const (
+		hwndTopmost    = ^uintptr(0)     // -1
+		hwndNotTopmost = ^uintptr(0) - 1 // -2
+		swpNoMove      = 0x0002
+		swpNoSize      = 0x0001
+		swpNoActivate  = 0x0010
+	)
+	insert := hwndNotTopmost
+	if on {
+		insert = hwndTopmost
+	}
+	procSetWindowPos.Call(hwnd, insert, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
+}
+
+// FocusResult is what came of asking for the focus, including the call's own
+// answer, because a silent failure there looks exactly like input going nowhere.
+type FocusResult struct {
+	SetFocusOK  bool
+	SetFocusErr uintptr
+	Focus       uintptr
+	Active      uintptr
+	Child       uintptr
+	OnPage      bool
+	Foreground  bool
+}
+
+// FocusPageNow brings the window forward, puts the focus on the page child and
+// reports the system's own view of the result.
+func FocusPageNow() FocusResult {
+	var fr FocusResult
+	if hwnd == 0 {
+		return fr
+	}
+	_ = OnUIThread(func() {
+		procBringToTop.Call(hwnd)
+		procSetForeground.Call(hwnd)
+		child, _, _ := procFindWindowEx.Call(hwnd, 0, 0, 0)
+		fr.Child = child
+		if child != 0 {
+			r, _, errno := procSetFocus.Call(child)
+			fr.SetFocusOK = r != 0
+			fr.SetFocusErr = uintptr(errno.(syscall.Errno))
+		}
+	}, 5*time.Second)
+
+	var gti guiThreadInfo
+	gti.CbSize = uint32(unsafe.Sizeof(gti))
+	if r, _, _ := procGetGUIThreadInfo.Call(uintptr(uiThreadID), uintptr(unsafe.Pointer(&gti))); r != 0 {
+		fr.Active = gti.HwndActive
+		fr.Focus = gti.HwndFocus
+	}
+	fg, _, _ := procGetForeground.Call()
+	fr.Foreground = fg == hwnd
+	fr.OnPage = fr.Focus != 0 && (fr.Focus == fr.Child || fr.Focus == hwnd)
+	return fr
+}
+
+// IsOurWindow says whether a handle belongs to the frame, which is the only
+// question that matters when a click lands somewhere unexpected. WebView2's
+// windows are grandchildren of the frame, not children, so the parent chain is
+// walked rather than compared one level deep.
+func IsOurWindow(h uintptr) bool {
+	for i := 0; i < 12 && h != 0; i++ {
+		if h == hwnd {
+			return true
+		}
+		h, _, _ = procGetParent.Call(h)
+	}
+	return false
 }

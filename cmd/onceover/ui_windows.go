@@ -204,9 +204,9 @@ func proveFlow(url, dir string) error {
 			pos = p
 		}
 		// A click that goes to the wrong window looks exactly like a click that
-		// misses a button, so the window is brought forward and the focus put
-		// on the page first, and what the system says about it is reported.
-		fi := window.FocusPage()
+		// misses a button. Everything below is about which window receives it:
+		// where the pointer actually is, which window is under it, and which
+		// one holds the focus.
 		g, ok := window.PageRect()
 		if !ok {
 			return errors.New("the window cannot say where it is on screen")
@@ -217,17 +217,41 @@ func proveFlow(url, dir string) error {
 		y := g.OriginY + int(cssY*g.Scale)
 		fmt.Printf("prove: window %v, client %v, client origin %d,%d, dpi %d, scale %.2f\n",
 			g.Window, g.Client, g.OriginX, g.OriginY, g.DPI, g.Scale)
-		fmt.Printf("prove: foreground=%v active=0x%x focus=0x%x page-child=0x%x focusOnPage=%v\n",
-			fi.Foreground, fi.Active, fi.Focus, fi.Child, fi.OnPage)
 		fmt.Printf("prove: the button's centre is %.1f,%.1f in the page, which is %d,%d on screen\n", cssX, cssY, x, y)
 		inside := x >= g.OriginX && y >= g.OriginY && x < g.OriginX+g.Client[2] && y < g.OriginY+g.Client[3]
 		fmt.Printf("prove: that point is inside the client area: %v\n", inside)
+
+		for _, w := range window.OurWindows() {
+			fmt.Println("prove: " + w)
+		}
+		fr := window.FocusPageNow()
+		fmt.Printf("prove: foreground=%v active=0x%x focus=0x%x child=0x%x focusOnPage=%v setFocusOK=%v setFocusErr=%d\n",
+			fr.Foreground, fr.Active, fr.Focus, fr.Child, fr.OnPage, fr.SetFocusOK, fr.SetFocusErr)
+
+		under, class, title, pid := window.WindowUnder(x, y)
+		fmt.Printf("prove: the window under %d,%d is 0x%x %s %q pid %d (ours is pid %d)\n",
+			x, y, under, class, title, pid, os.Getpid())
+		if !window.IsOurWindow(under) {
+			// Something is in front of the app. Bring it above everything and
+			// look again rather than clicking into a window we do not own.
+			fmt.Println("prove: that is not our window; putting the app on top and looking again")
+			window.SetTopmost(true)
+			time.Sleep(400 * time.Millisecond)
+			window.FocusPageNow()
+			under, class, title, pid = window.WindowUnder(x, y)
+			fmt.Printf("prove: now the window under %d,%d is 0x%x %s %q pid %d\n", x, y, under, class, title, pid)
+		}
+
 		fmt.Printf("prove: before the click, the page has %s there, hasFocus=%s, pointers=%s\n",
 			pageElementAt(cssX, cssY), pageHasFocus(), pagePointerCounts())
-		// Real input at a screen point, not a message to a window: which window
-		// should receive a message is exactly the question that was wrong.
+		cx, cy, _ := window.CursorPos()
+		fmt.Printf("prove: the pointer is at %d,%d before the click\n", cx, cy)
 		events.ClickScreen(x, y)
 		time.Sleep(500 * time.Millisecond)
+		cx, cy, _ = window.CursorPos()
+		fmt.Printf("prove: the pointer is at %d,%d after the click\n", cx, cy)
+		after, aclass, _, apid := window.WindowUnder(cx, cy)
+		fmt.Printf("prove: after the click the window under the pointer is 0x%x %s pid %d\n", after, aclass, apid)
 		fmt.Printf("prove: after the click, the page has %s there, hasFocus=%s, pointers=%s\n",
 			pageElementAt(cssX, cssY), pageHasFocus(), pagePointerCounts())
 		return nil
