@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Bilalmesk/onceover/internal/camera"
+	"github.com/Bilalmesk/onceover/internal/clock"
 	"github.com/Bilalmesk/onceover/internal/demo"
 	"github.com/Bilalmesk/onceover/internal/guide"
 	"github.com/Bilalmesk/onceover/internal/logline"
@@ -105,7 +106,29 @@ func buildTake(dir string, o buildOptions) (int, error) {
 		return 0, err
 	}
 	stepOpt.WindowFrom = front
-	from := firstTaskMs(p) - float64(stepOpt.Open)
+	// The video's clock is not the event clock: the encoder starts writing a
+	// little after the recorder starts counting, and on the Windows take it was
+	// about 0.8 s behind. Every step's moment moves back by that much so the
+	// shot lands on the click rather than after it. The start floor above is
+	// The start floor is the same transition the offset is measured from, so
+	// once it is measured the floor moves with it and lands exactly where the
+	// window appeared - not a frame earlier. With no measurement the floor
+	// stays at the event time used as a video time, which cuts later than the
+	// window appeared: the conservative answer, and the one that cannot
+	// reintroduce somebody else's screen.
+	off, cerr := clock.Measure(p.Source(), front)
+	if cerr != nil {
+		fmt.Println("clock:", cerr)
+	}
+	if off != 0 {
+		if floor := front - off; floor > 0 {
+			stepOpt.WindowFrom = floor
+		}
+	}
+	if off != 0 && !o.Quiet {
+		fmt.Printf("clock: the video is %.1fs behind the events; every step's moment moved back by that much\n", float64(off)/1000)
+	}
+	from := firstTaskMs(p) - float64(stepOpt.Open) - float64(off)
 	// The timeline starts where the clip does. Cutting the clip but not the
 	// timeline would leave the two disagreeing about which second is which.
 	if float64(front) > from {
@@ -152,7 +175,7 @@ func buildTake(dir string, o buildOptions) (int, error) {
 	if err := guide.SaveSteps(p, steps); err != nil {
 		return 0, fmt.Errorf("steps: %w", err)
 	}
-	shots := stepcut.Build(stepActions(steps, p.Events), p.Take.Width, p.Take.Height, stepOpt)
+	shots := stepcut.Build(shiftActions(stepActions(steps, p.Events), off), p.Take.Width, p.Take.Height, stepOpt)
 	if !o.Quiet && len(shots) > 0 {
 		held := 0
 		for _, sh := range shots {
@@ -299,6 +322,28 @@ func clipSize(vw, vh int) (int, int) {
 // stepActions is what the video needs to know about each step: when it starts,
 // when the action ends, where the pointer was and, when the accessibility tree
 // knew it, the control's own rectangle to frame it by.
+// shiftActions moves every action back by the measured clock offset, so an
+// action stamped at the moment of the click is looked for at the frame the
+// click is actually on.
+func shiftActions(acts []stepcut.Action, off int64) []stepcut.Action {
+	if off == 0 {
+		return acts
+	}
+	out := make([]stepcut.Action, len(acts))
+	copy(out, acts)
+	for i := range out {
+		out[i].From -= off
+		out[i].To -= off
+		if out[i].From < 0 {
+			out[i].From = 0
+		}
+		if out[i].To < 0 {
+			out[i].To = 0
+		}
+	}
+	return out
+}
+
 func stepActions(steps []guide.Step, evs []model.Event) []stepcut.Action {
 	out := make([]stepcut.Action, 0, len(steps))
 	for i, st := range steps {

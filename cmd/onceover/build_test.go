@@ -11,6 +11,7 @@ import (
 
 	"github.com/Bilalmesk/onceover/internal/guide"
 	"github.com/Bilalmesk/onceover/internal/model"
+	"github.com/Bilalmesk/onceover/internal/stepcut"
 )
 
 // A build starts only over a take whose events are on disk and not empty. The
@@ -155,5 +156,42 @@ func TestPreviewWindowPicksAHeldStep(t *testing.T) {
 	}
 	if _, length := previewWindow(steps, 0); length != 0 {
 		t.Fatal("a clip with no length asked for a loop")
+	}
+}
+
+// A video whose clock is behind the event clock must still produce shots that
+// land on the action. This is the case that was invisible: the Windows take's
+// video was 0.8 s behind, so every shot showed the moment after the click.
+func TestShotsLandOnTheActionWhenTheVideoClockIsBehind(t *testing.T) {
+	acts := []stepcut.Action{
+		{N: 1, From: 2000, To: 2200, X: 100, Y: 100, Rect: [4]int{80, 90, 40, 20}},
+		{N: 2, From: 4000, To: 4200, X: 300, Y: 200, Rect: [4]int{280, 190, 40, 20}},
+	}
+	// 800 ms behind: what the Windows take measured.
+	shifted := shiftActions(acts, 800)
+	if shifted[0].From != 1200 || shifted[1].From != 3200 {
+		t.Fatalf("shifted actions start at %d and %d, want 1200 and 3200", shifted[0].From, shifted[1].From)
+	}
+	if acts[0].From != 2000 {
+		t.Fatal("shifting changed the caller's actions in place")
+	}
+	// And a shift that would run off the front of the video stops at zero
+	// rather than going negative.
+	if got := shiftActions(acts, 3000); got[0].From != 0 {
+		t.Fatalf("a shift past the start gave %d, want 0", got[0].From)
+	}
+	// No measurement means no shift at all.
+	if got := shiftActions(acts, 0); &got[0] != &acts[0] {
+		t.Fatal("an unmeasured clock copied the actions anyway")
+	}
+	// The floor moves with a measured offset, so the first step is not clamped
+	// to a moment 800 ms after it happened.
+	opts := stepcut.Options{Open: 480, Lead: 220, Tail: 700, PullBack: 260, WindowFrom: 2002 - 800}
+	shots := stepcut.Build(shifted, 800, 600, opts)
+	if len(shots) == 0 {
+		t.Fatal("no shots")
+	}
+	if shots[0].From > 1400 {
+		t.Fatalf("the first shot starts at %d, want near the action at 1200", shots[0].From)
 	}
 }

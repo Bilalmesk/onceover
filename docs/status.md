@@ -142,3 +142,19 @@ uses, and the number of frames removed from the middle is printed next to the
 count removed from the start. Masking and cutting are different products - a cut
 joins two moments that were not adjacent, a mask shows that something was taken
 out - so the choice is a decision, not an implementation detail.
+
+## The video's clock and the events' clock are not the same clock
+
+The events are stamped when they happen; the video's first frame is whenever the
+encoder started writing. On the Windows take the video was about 0.8 s behind,
+measured by finding the frame where the picture changes from the console to the
+window (between 1.0 and 1.5 s of video) and comparing it with the focus event
+that says the window came to the front (2002 ms). Every shot was landing on the
+moment after the click rather than on the click.
+
+The offset is measured per take, not tuned: the build looks for the largest
+change in the seconds around the moment the window came to the front, takes its
+midpoint as the video's own time for that moment, and moves every step back by
+the difference. A change under 25 out of 255 is not treated as a window switch,
+so motion inside a window does not become a fake offset, and a measurement
+outside -0.5 s to 2.5 s is discarded rather than applied.
