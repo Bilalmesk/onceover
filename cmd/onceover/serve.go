@@ -85,7 +85,7 @@ func engineMux(root, uiDir, tok string) http.Handler {
 		if !authed(w, r) {
 			return
 		}
-		writeJSON(w, map[string]any{"requests": rec.list(), "pageError": eng.pageError()})
+		writeJSON(w, map[string]any{"requests": rec.list(), "pageReports": eng.pageError()})
 	})
 	// The window opens at "/", and the page asks for its own images relative to
 	// that, so "/" has to serve the page and everything else beside it. A 404

@@ -33,7 +33,7 @@ type engine struct {
 	lastErr  string
 	uipos    [4]float64
 	haveUI   bool
-	pageErr  string
+	pageErr  []string
 }
 
 func newEngine(root, token string) *engine {
@@ -80,8 +80,12 @@ func (e *engine) routes(mux *http.ServeMux) {
 			return
 		}
 		b, _ := io.ReadAll(io.LimitReader(r.Body, 4096))
+		line := strings.TrimSpace(string(b))
 		e.mu.Lock()
-		e.pageErr = strings.TrimSpace(string(b))
+		e.pageErr = append(e.pageErr, line)
+		if len(e.pageErr) > 12 {
+			e.pageErr = e.pageErr[len(e.pageErr)-12:]
+		}
 		e.mu.Unlock()
 		writeJSON(w, map[string]any{"ok": true})
 	})
@@ -280,9 +284,11 @@ func fileExists(p string) bool {
 
 var _ = json.Marshal
 
-// pageError is the last thing the page said about itself, if anything.
-func (e *engine) pageError() string {
+// pageError is what the page said about itself, newest last.
+func (e *engine) pageError() []string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.pageErr
+	out := make([]string, len(e.pageErr))
+	copy(out, e.pageErr)
+	return out
 }

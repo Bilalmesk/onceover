@@ -70,14 +70,14 @@ async function main() {
 
   // What the page asked for, so a failure names a missing asset instead of
   // only saying that nothing arrived.
-  let log = { requests: [], pageError: '' };
+  let log = { requests: [], pageReports: [] };
   try { log = (await get('/api/log')).body || log; } catch (_) { /* nothing to report */ }
   const assets = (log.requests || []).filter((l) => !l.includes('/api/'));
 
   if (!pos) {
     console.error('FAIL: the page never said where its Record button is');
     console.error('assets requested: ' + JSON.stringify(assets));
-    if (log.pageError) console.error('the page reported: ' + log.pageError);
+    for (const r of log.pageReports || []) console.error('the page reported: ' + r);
     if (chromeErr.trim()) console.error('browser said: ' + chromeErr.trim().split('\n').slice(-3).join(' | '));
     throw new Error('nothing was posted');
   }
@@ -86,7 +86,7 @@ async function main() {
   console.log(`PASS: the page said Record is at ${pos.x},${pos.y} ${pos.w}x${pos.h}` +
     (inside ? ' (inside a 1000x700 window)' : ' (outside the window - the click would miss)'));
   console.log('assets served: ' + JSON.stringify(assets));
-  if (log.pageError) console.log('the page reported: ' + log.pageError);
+  for (const r of log.pageReports || []) console.log('the page reported: ' + r);
   if (!inside) throw new Error('the button is not inside the window');
 }
 

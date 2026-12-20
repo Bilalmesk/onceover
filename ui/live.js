@@ -146,14 +146,19 @@
   // parsed. If the script ever runs before the button exists, binding at parse
   // time leaves the button dead and the page silent, which looks exactly like a
   // click that missed.
+  let wired = false;
   function start() {
+    if (wired) return;
     rec = document.querySelector('.rec');
     reportRect();
     setInterval(reportRect, 1000);
     if (!rec) {
-      reportProblem('page', 'there is no Record button in this page');
+      // Not a failure yet: the call below runs again when the document is
+      // ready. Say so, so a page that never wires is visible in the log.
+      reportProblem('wire', 'no Record button yet, readyState=' + document.readyState);
       return;
     }
+    wired = true;
     rec.onclick = async () => {
       try {
         const s = await call('/api/status');
@@ -187,13 +192,14 @@
         if (timer) { clearInterval(timer); timer = null; }
       }
     };
+    reportProblem('wire', 'wired, readyState=' + document.readyState + ', onclick=' + typeof rec.onclick);
   }
 
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', start);
-  } else {
-    start();
-  }
+  // Wire now, and again when the document is ready. Waiting only for an event
+  // that may already have fired is how a page ends up complete and dead; doing
+  // both costs nothing because start() only ever wires once.
+  start();
+  document.addEventListener('DOMContentLoaded', start);
 
   refresh().catch((e) => console.warn('engine not reachable:', e.message));
 })();

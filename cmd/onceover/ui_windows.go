@@ -376,8 +376,8 @@ func proveFlow(url, dir string) (string, error) {
 			fmt.Printf("prove: %s with %s did nothing\n", what, m.name)
 			if b, code, err := apiGet(base, tok, "/api/log"); err == nil && code == 200 {
 				var l struct {
-					Requests  []string `json:"requests"`
-					PageError string   `json:"pageError"`
+					Requests    []string `json:"requests"`
+					PageReports []string `json:"pageReports"`
 				}
 				if json.Unmarshal(b, &l) == nil {
 					from := len(l.Requests) - 8
@@ -385,8 +385,8 @@ func proveFlow(url, dir string) (string, error) {
 						from = 0
 					}
 					fmt.Printf("prove:   last requests: %v\n", l.Requests[from:])
-					if l.PageError != "" {
-						fmt.Printf("prove:   the page reported: %s\n", l.PageError)
+					for _, r := range l.PageReports {
+						fmt.Printf("prove:   the page reported: %s\n", r)
 					}
 				}
 			}
@@ -620,8 +620,8 @@ func dumpEngineLog(base, tok string) {
 		return
 	}
 	var out struct {
-		Requests  []string `json:"requests"`
-		PageError string   `json:"pageError"`
+		Requests    []string `json:"requests"`
+		PageReports []string `json:"pageReports"`
 	}
 	if json.Unmarshal(b, &out) != nil {
 		fmt.Println("prove: the engine's log was not readable")
@@ -631,9 +631,10 @@ func dumpEngineLog(base, tok string) {
 	for _, line := range out.Requests {
 		fmt.Println("  " + line)
 	}
-	if out.PageError != "" {
-		fmt.Println("prove: the page reported: " + out.PageError)
-	} else {
-		fmt.Println("prove: the page reported no errors of its own")
+	if len(out.PageReports) == 0 {
+		fmt.Println("prove: the page reported nothing about itself")
+	}
+	for _, r := range out.PageReports {
+		fmt.Println("prove: the page reported: " + r)
 	}
 }
