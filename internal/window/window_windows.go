@@ -1524,7 +1524,11 @@ func ControlAt(x, y int) (name string, rect [4]int, ok bool) {
 
 	var bstr uintptr
 	if r := a.call(accName, uintptr(unsafe.Pointer(&child)), uintptr(unsafe.Pointer(&bstr))); int32(r) >= 0 && bstr != 0 {
-		name = strings.TrimSpace(utf16String((*uint16)(unsafe.Pointer(bstr))))
+		// A menu item's name arrives with its shortcut column after a tab:
+		// "Search with Bing...	Ctrl+E". The label is the name; the shortcut is
+		// a separate column of the menu and not part of what was clicked. Taken
+		// off here, where the name is read, so every surface gets the clean one.
+		name = MenuLabel(strings.TrimSpace(utf16String((*uint16)(unsafe.Pointer(bstr)))))
 		procSysFreeString.Call(bstr)
 	}
 

@@ -21,6 +21,7 @@ import (
 	"github.com/Bilalmesk/onceover/internal/project"
 	"github.com/Bilalmesk/onceover/internal/render"
 	"github.com/Bilalmesk/onceover/internal/timeline"
+	"github.com/Bilalmesk/onceover/internal/window"
 )
 
 // Step is one thing the person did.
@@ -82,7 +83,7 @@ func actions(evs []model.Event) []action {
 			if lastClick != nil && e.T-lastClick.t < 450 && abs(e.X-lastClick.x) < 6 && abs(e.Y-lastClick.y) < 6 {
 				continue // double click is one action
 			}
-			acts = append(acts, action{t: e.T, kind: "click", x: e.X, y: e.Y, name: e.Name, rect: e.Rect})
+			acts = append(acts, action{t: e.T, kind: "click", x: e.X, y: e.Y, name: window.MenuLabel(e.Name), rect: e.Rect})
 			lastClick = &acts[len(acts)-1]
 		case "type":
 			if lastClick != nil && e.T-lastClick.t < 2000 && abs(e.X-lastClick.x) < 80 && abs(e.Y-lastClick.y) < 60 {
@@ -91,7 +92,7 @@ func actions(evs []model.Event) []action {
 				lastClick.sens = e.Sens
 				lastClick.field = e.Field
 				if e.Name != "" {
-					lastClick.name = e.Name
+					lastClick.name = window.MenuLabel(e.Name)
 				}
 				if len(e.Rect) == 4 {
 					lastClick.rect = e.Rect

@@ -28,7 +28,9 @@ jobs:
       # tested here, against the shapes a real answer takes, so a run cannot die
       # on the shape of an answer while the work is still going.
       - name: the harness understands the engine's answers
-        run: python3 scripts/engine.py selftest
+        run: |
+          python3 scripts/engine.py selftest
+          python3 scripts/clipcheck.py --selftest
 
       - name: the page in a real browser
         run: |
@@ -119,7 +121,9 @@ jobs:
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
           python scripts/engine.py selftest
-          if ($LASTEXITCODE -ne 0) { throw "the harness selftest exited $LASTEXITCODE" }
+          if ($LASTEXITCODE -ne 0) { throw "the engine harness selftest exited $LASTEXITCODE" }
+          python scripts/clipcheck.py --selftest
+          if ($LASTEXITCODE -ne 0) { throw "the clip harness selftest exited $LASTEXITCODE" }
 
       - name: window smoke test
         shell: pwsh
@@ -349,105 +353,21 @@ jobs:
           if (-not $drawn) { throw "the prove did not print the window's drawn rectangle" }
           $dx = [int]$drawn.Groups[1].Value; $dy = [int]$drawn.Groups[2].Value
           $dw = [int]$drawn.Groups[3].Value; $dh = [int]$drawn.Groups[4].Value
-          # One rect, two numbers: the drawn rectangle is what the window is, and
-          # the cut one is the same rect with each coordinate rounded down to an
-          # even pixel, because the 4:2:0 encoder cannot take an odd one. So the
-          # take is the drawn rect and may differ from it by at most one pixel
-          # per coordinate - and the line has to say both, or a reader is left
-          # with two answers to one question.
-          $cut = [regex]::Matches($log, 'the take is (-?\d+),(-?\d+) (\d+)x(\d+) \(the window as drawn is') |
-                 Select-Object -Last 1
-          if (-not $cut) { throw "the prove did not print the cut rectangle beside the drawn one" }
-          $cutX = [int]$cut.Groups[1].Value; $cutY = [int]$cut.Groups[2].Value
-          $cutW = [int]$cut.Groups[3].Value; $cutH = [int]$cut.Groups[4].Value
-          foreach ($pair in @(@($cutX,$dx,"x"), @($cutY,$dy,"y"), @($cutW,$dw,"width"), @($cutH,$dh,"height"))) {
-            if ([math]::Abs($pair[0] - $pair[1]) -gt 1) {
-              throw "the take's $($pair[2]) is $($pair[0]) but the window as drawn gives $($pair[1]): the cut is not the drawn rect rounded even"
-            }
-            if ($pair[0] % 2 -ne 0) { throw "the take's $($pair[2]) is $($pair[0]), which is odd and the encoder cannot take it" }
-          }
-          if ($tk.width -ne $cutW -or $tk.height -ne $cutH) {
-            throw "take.json says $($tk.width)x$($tk.height) but the cut rect is ${cutW}x${cutH}"
-          }
-          Write-Host "the take is the drawn window ${dw}x${dh} at ${dx},${dy}, cut to ${cutW}x${cutH} at ${cutX},${cutY} for the encoder"
-
-          # And the clip must be the same window the pictures are. Its card is
-          # where the capture sits, printed by the build, so this measures the
-          # card rather than the whole frame: a clip of the desktop and pictures
-          # of a window disagree here, and the run goes red.
-          $card = [regex]::Matches($log, 'clip: source (\d+)x(\d+) -> card (\d+)x(\d+) at (\d+),(\d+) in (\d+)x(\d+)') |
-                  Select-Object -Last 1
-          if (-not $card) { throw "the build did not say where the card is" }
-          $cw = $card.Groups[3].Value; $ch = $card.Groups[4].Value
-          $cx = $card.Groups[5].Value; $cy = $card.Groups[6].Value
-          # Always an array, even when there is no match: a scalar that is
-          # sometimes $null and sometimes a MatchCollection is the same bug as a
-          # frame count that is sometimes an array.
-          function YAvg($file, $vf) {
-            $o = @(& ffmpeg -v error -i $file -frames:v 1 -vf $vf -f null - 2>&1)
-            $m = @(($o | Select-String 'YAVG=([0-9.]+)').Matches)
-            if ($m.Count -gt 0) { return [double]$m[0].Groups[1].Value }
-            Write-Host "no brightness in ffmpeg's answer: $($o -join ' | ')"
-            return $null
-          }
-          $clipY = YAvg (Join-Path $out "clip.mp4") "crop=${cw}:${ch}:${cx}:${cy},signalstats,metadata=print:file=-"
-          # The plain picture, not the annotated one: the guide dims everything
-          # around the control on purpose, so its brightness is not the window's.
-          $shotY = YAvg (Join-Path $out "guide\shot-01.png") "signalstats,metadata=print:file=-"
-          Write-Host "the clip's card is ${cw}x${ch} at ${cx},${cy}: brightness $clipY against the step picture's $shotY"
-          if ($null -eq $clipY -or $null -eq $shotY) { throw "could not measure the brightness of the clip or the step picture" }
-          if ([math]::Abs($clipY - $shotY) -gt 35) {
-            throw "the clip does not look like the take's own picture: brightness $clipY against $shotY"
-          }
-
+          # Everything that reads a number out of the log or out of the clip is
+          # in scripts/clipcheck.py, in Python, where it can be run here before
+          # it runs there. This block was written in PowerShell five times and
+          # never once completed a check: it threw on the shape of a value before
+          # it compared anything. It is not being rewritten a sixth time.
+          #
           # take.json's duration is the capture's own length (5708 ms on a real
           # take) and the clip is shorter (4208 ms): the clip is trimmed to the
-          # clicks, so idle stretches are gone. Two different numbers, both
-          # right. Nothing to chase here.
-          #
-          # The clip is the window's own shape, not a 16:9 frame with bars: the
-          # card plus its margin, and nothing else. A 686x492 window inside a
-          # 1600x900 frame is a third of the picture thrown away.
-          # One line, three numbers, cast where they are read. ffprobe can print
-          # more than one line, and a variable that is sometimes an array and
-          # sometimes a number is how this check died on its own arithmetic the
-          # first time it ran: `$frames - 1` on an Object[].
-          $probe = @(& ffprobe -v error -select_streams v:0 -count_frames -show_entries stream=width,height,nb_read_frames -of csv=p=0 (Join-Path $out "clip.mp4") 2>&1)
-          $line = ""
-          foreach ($l in $probe) { if ("$l" -match '^\d+,\d+,\d+$') { $line = "$l"; break } }
-          if (-not $line) {
-            throw "ffprobe gave no width,height,frames line (exit $LASTEXITCODE): $($probe -join ' | ')"
-          }
-          $nums = @($line.Split(',') | ForEach-Object { [int]$_ })
-          [int]$clipW = $nums[0]; [int]$clipH = $nums[1]; [int]$frames = $nums[2]
-          if ($frames -le 0) { throw "the clip reports $frames frames from '$line', so it cannot be sampled" }
-          Write-Host "the clip is ${clipW}x${clipH} around a ${cw}x${ch} card"
-          if ($clipW -ne ([int]$cw + 60) -or $clipH -ne ([int]$ch + 60)) {
-            throw "the clip is ${clipW}x${clipH}, which is not the ${cw}x${ch} card with its 30px margin"
-          }
-
-          # The card is the only content in the frame, and it is the card the
-          # build said it drew: paint the card black and what is left must be the
-          # dark backdrop, in the first frame, the middle and the last. A capture
-          # drawn to fill the frame - the clip this replaced - reads here as a
-          # bright surround, and so does a card that has moved or grown.
-          # (This is sampled frame by frame rather than judged from a contact
-          # sheet: a sheet of four frames cannot tell a glide from a cut, and it
-          # was a sheet that made the last clip look like pieces.)
-          function SurroundY($file, $n, $cx, $cy, $cw, $ch) {
-            $vf = "select='eq(n\,$n)',drawbox=x=${cx}:y=${cy}:w=${cw}:h=${ch}:color=black:t=fill,signalstats,metadata=print:file=-"
-            $o = @(& ffmpeg -v error -i $file -vf $vf -frames:v 1 -f null - 2>&1)
-            $m = @(($o | Select-String 'YAVG=([0-9.]+)').Matches)
-            if ($m.Count -gt 0) { return [double]$m[0].Groups[1].Value }
-            Write-Host "no brightness in ffmpeg's answer: $($o -join ' | ')"
-            return $null
-          }
-          $samples = @(0, [int]($frames / 2), $frames - 1) | Select-Object -Unique
-          foreach ($n in $samples) {
-            $s = SurroundY (Join-Path $out "clip.mp4") $n $cx $cy $cw $ch
-            if ($null -eq $s) { throw "could not measure frame $n of the clip" }
-            Write-Host "frame $n of $frames`: the surround of the ${cw}x${ch} card is $s"
-            if ($s -gt 45) { throw "frame $n has something outside the card (surround brightness $s): the capture is drawn beyond it" }
+          # clicks, so idle stretches are gone. Two numbers, both right.
+          python scripts/clipcheck.py --log $proveLog `
+            --take (Join-Path $take.FullName "take.json") `
+            --clip (Join-Path $out "clip.mp4") `
+            --shot (Join-Path $out "guide\shot-01.png")
+          if ($LASTEXITCODE -ne 0) {
+            throw "the clip is not the take the log describes (clipcheck.py exited $LASTEXITCODE)"
           }
 
           # The guide carries when the take happened, not when the build ran. A

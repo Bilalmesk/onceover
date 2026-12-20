@@ -121,3 +121,35 @@ func readTakeJSON(t *testing.T, dir string) model.Take {
 	}
 	return tk
 }
+
+// The cut is inside the window as it is drawn, never outside it: a pixel of the
+// desktop down the edge of a picture is a promise broken, and the pictures are
+// shown at a size where two pixels read as a window that does not sit flush.
+func TestTheCutStaysInsideTheWindow(t *testing.T) {
+	// The rectangle the last real run printed: 47,40 686x493.
+	drawn := [4]int{47, 40, 686, 493}
+	got, ok := clampRegion(drawn, 1024, 768)
+	if !ok {
+		t.Fatalf("the window %v was refused", drawn)
+	}
+	if got[0] < drawn[0] || got[1] < drawn[1] ||
+		got[0]+got[2] > drawn[0]+drawn[2] || got[1]+got[3] > drawn[1]+drawn[3] {
+		t.Fatalf("the cut %v is not inside the window %v", got, drawn)
+	}
+	if lost := (got[0] - drawn[0]) + (drawn[0] + drawn[2] - got[0] - got[2]); lost > 4 {
+		t.Fatalf("the cut %v loses %d pixels across the width of %v", got, lost, drawn)
+	}
+	if lost := (got[1] - drawn[1]) + (drawn[1] + drawn[3] - got[1] - got[3]); lost > 4 {
+		t.Fatalf("the cut %v loses %d pixels down the height of %v", got, lost, drawn)
+	}
+	for i, v := range got {
+		if v%2 != 0 {
+			t.Fatalf("the cut %v has an odd value at %d", got, i)
+		}
+	}
+	// An odd origin moves in, not out.
+	got, ok = clampRegion([4]int{101, 61, 500, 400}, 1024, 768)
+	if !ok || got[0] < 101 || got[1] < 61 {
+		t.Fatalf("an odd origin moved the cut outside the window: %v", got)
+	}
+}

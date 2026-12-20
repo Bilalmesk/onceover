@@ -1,0 +1,280 @@
+#!/usr/bin/env python3
+"""Check the take's clip against what the build said it drew.
+
+This is the block that decided nothing for five runs: it lived in PowerShell, it
+threw on the shape of a value before it compared anything, and every red run
+died inside it rather than on the product. It is here instead, where it can be
+run, and it reads ffprobe as JSON rather than splitting a line - the shape of an
+answer is the library's problem now, not a cast's.
+
+What it checks, in the order a person would:
+  1. the build's own log says where the window was, where the take was cut, and
+     where the card sits in the clip;
+  2. the take is the cut rectangle, and the cut is the drawn rectangle rounded
+     even - the one-pixel difference, explained rather than wondered about;
+  3. the clip is the card plus its margin, and the card is where the log said;
+  4. the clip's card looks like the take's own step picture;
+  5. nothing is drawn outside the card, sampled in the first, middle and last
+     frame rather than judged from a contact sheet, and measured as what is
+     outside the card rather than as the frame's average.
+"""
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+
+MARGIN = 30  # the build's pad: render.CardGeometry's default
+
+# The three lines the build prints. scripts/../internal/logline owns the format
+# and a Go test checks these same patterns against it, so a change on either
+# side fails a test rather than a run.
+PATTERNS = {
+    "drawn": r"crop: the window is at (-?\d+),(-?\d+) (\d+)x(\d+) as drawn",
+    "cut": r"the take is (-?\d+),(-?\d+) (\d+)x(\d+) \(the window as drawn is",
+    "card": r"clip: source (\d+)x(\d+) -> card (\d+)x(\d+) at (\d+),(\d+) in (\d+)x(\d+)",
+}
+
+
+def parse_log(text):
+    """The last occurrence of each line, as tuples of ints. Missing ones are None."""
+    out = {}
+    for name, pat in PATTERNS.items():
+        found = None
+        for m in re.finditer(pat, text or ""):
+            found = tuple(int(g) for g in m.groups())
+        out[name] = found
+    return out
+
+
+def rects_ok(take, drawn, cut, card):
+    """The arithmetic the log's numbers have to satisfy. Returns [(name, ok, detail)]."""
+    checks = []
+    if cut is None:
+        return [("the take's cut rectangle", False, "the build never printed it")], None
+    if take is not None:
+        ok = (take.get("width"), take.get("height")) == (cut[2], cut[3])
+        checks.append(("take.json is the cut rectangle", ok,
+                       "take.json says %sx%s, the cut is %dx%d" % (take.get("width"), take.get("height"), cut[2], cut[3])))
+    if drawn is not None:
+        # The cut has to be inside the window as drawn. Rounding to even can only
+        # move inwards: a pixel of desktop down the edge of a picture is a
+        # promise broken, and the pictures are shown at a size where two pixels
+        # read as a window that does not sit flush.
+        inside = (cut[0] >= drawn[0] and cut[1] >= drawn[1] and
+                  cut[0] + cut[2] <= drawn[0] + drawn[2] and
+                  cut[1] + cut[3] <= drawn[1] + drawn[3])
+        checks.append(("the take is inside the window as drawn", inside,
+                       "cut %d,%d %dx%d, drawn %d,%d %dx%d" % (cut + drawn)))
+        lost_w = (cut[0] - drawn[0]) + (drawn[0] + drawn[2] - cut[0] - cut[2])
+        lost_h = (cut[1] - drawn[1]) + (drawn[1] + drawn[3] - cut[1] - cut[3])
+        checks.append(("the cut loses at most two pixels a side", lost_w <= 4 and lost_h <= 4,
+                       "%d across, %d down" % (lost_w, lost_h)))
+    for i, name in enumerate(("x", "y", "width", "height")):
+        checks.append(("the cut's %s is even" % name, cut[i] % 2 == 0, "cut %d" % cut[i]))
+    return checks, (card[2], card[3], card[4], card[5]) if card else None
+
+
+def probe(clip):
+    """The clip's own size and frame count, from ffprobe's JSON."""
+    cmd = ["ffprobe", "-v", "error", "-select_streams", "v:0", "-count_frames",
+           "-show_entries", "stream=width,height,nb_read_frames:format=duration",
+           "-of", "json", clip]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        return None, "ffprobe exited %d: %s" % (r.returncode, (r.stderr or r.stdout).strip()[:400])
+    try:
+        doc = json.loads(r.stdout)
+    except json.JSONDecodeError as e:
+        return None, "ffprobe's answer is not JSON (%s): %s" % (e, r.stdout[:400])
+    streams = doc.get("streams") or []
+    if not streams:
+        return None, "ffprobe found no video stream: %s" % r.stdout[:400]
+    s = streams[0]
+    frames = s.get("nb_read_frames")
+    try:
+        frames = int(frames)
+    except (TypeError, ValueError):
+        frames = 0
+    try:
+        duration = float((doc.get("format") or {}).get("duration") or 0)
+    except (TypeError, ValueError):
+        duration = 0.0
+    return {"width": s.get("width"), "height": s.get("height"),
+            "frames": frames, "seconds": duration}, ""
+
+
+def yavg(args):
+    """Mean luma of one frame through a filter chain, or None."""
+    r = subprocess.run(["ffmpeg", "-v", "error", "-i", args[0], "-vf", args[1],
+                        "-frames:v", "1", "-f", "null", "-"],
+                       capture_output=True, text=True)
+    m = re.findall(r"YAVG=([0-9.]+)", (r.stdout or "") + (r.stderr or ""))
+    return float(m[-1]) if m else None
+
+
+def card_mean(clip, card):
+    cw, ch, cx, cy = card
+    return yavg([clip, "crop=%d:%d:%d:%d,signalstats,metadata=print:file=-" % (cw, ch, cx, cy)])
+
+
+def outside_mean(clip, card, frame, size):
+    """Mean luma of everything outside the card, in one frame.
+
+    Painted-black-and-averaged is the same measurement done badly: the card is
+    most of the frame, so a capture drawn edge to edge only lifts the answer to
+    about 47 against a backdrop of 18 - a threshold nobody should have to trust.
+    Subtracting the card's own area from the frame's mean gives what is actually
+    outside it: about 16 for the backdrop, about 200 for a capture drawn beyond
+    the card. The gap is the point.
+    """
+    cw, ch, cx, cy = card
+    width, height = size
+    total, area = width * height, cw * ch
+    if total <= area:
+        return None
+    fm = yavg([clip, "select='eq(n\\,%d)',signalstats,metadata=print:file=-" % frame])
+    cm = yavg([clip, "select='eq(n\\,%d)',crop=%d:%d:%d:%d,signalstats,metadata=print:file=-" % (
+        frame, cw, ch, cx, cy)])
+    if fm is None or cm is None:
+        return None
+    return (fm * total - cm * area) / (total - area)
+
+
+# The logs and takes the parsing has to survive. Each is a shape a real one has
+# taken: two takes in one log, a take with no crop, a rectangle one pixel odd.
+SELFTEST_CASES = [
+    ("a take cut from a window",
+     'crop: the window is at 47,40 686x493 as drawn (GetWindowRect says 40,40 700x500)\n'
+     'crop: the task happened in "Notepad"; the take is 48,40 684x492 (the window as drawn is 47,40 686x493)\n'
+     'clip: source 684x492 -> card 684x492 at 30,30 in 744x552\n',
+     {"drawn": (47, 40, 686, 493), "cut": (48, 40, 684, 492), "card": (684, 492, 684, 492, 30, 30, 744, 552)}),
+    ("two takes in one log: the last one is the take",
+     'crop: the window is at 10,10 400x300 as drawn (GetWindowRect says 10,10 400x300)\n'
+     'crop: the task happened in "A"; the take is 10,10 400x300 (the window as drawn is 10,10 400x300)\n'
+     'clip: source 400x300 -> card 400x300 at 30,30 in 460x360\n'
+     'crop: the window is at 47,40 686x493 as drawn (GetWindowRect says 40,40 700x500)\n'
+     'crop: the task happened in "B"; the take is 48,40 684x492 (the window as drawn is 47,40 686x493)\n'
+     'clip: source 684x492 -> card 684x492 at 30,30 in 744x552\n',
+     {"drawn": (47, 40, 686, 493), "cut": (48, 40, 684, 492), "card": (684, 492, 684, 492, 30, 30, 744, 552)}),
+    ("a take that was never cut",
+     'crop: no window was used during this take, so it stays the whole screen\n'
+     'clip: source 1024x768 -> card 1024x768 at 30,30 in 1084x828\n',
+     {"drawn": None, "cut": None, "card": (1024, 768, 1024, 768, 30, 30, 1084, 828)}),
+    ("nothing at all",
+     '',
+     {"drawn": None, "cut": None, "card": None}),
+]
+
+
+def selftest():
+    bad = 0
+    for name, text, want in SELFTEST_CASES:
+        got = parse_log(text)
+        ok = got == want
+        bad += 0 if ok else 1
+        print("%s %-46s %s" % ("ok  " if ok else "WRONG", name, got))
+    # The arithmetic, on the rectangle the last real run drew: 47,40 686x493.
+    # The cut is the same window rounded inwards to even pixels.
+    checks, card = rects_ok({"width": 684, "height": 492}, (47, 40, 686, 493), (48, 40, 684, 492),
+                            (684, 492, 684, 492, 30, 30, 744, 552))
+    ok = all(c[1] for c in checks) and card == (684, 492, 30, 30)
+    bad += 0 if ok else 1
+    print("%s %-46s %d checks, card %s" % ("ok  " if ok else "WRONG", "a cut rounded inwards passes", len(checks), card))
+    # And the shape that broke it: the old cut rounded the origin down, which
+    # put a column of the desktop down the left edge of every picture.
+    checks, _ = rects_ok({"width": 686, "height": 492}, (47, 40, 686, 493), (46, 40, 686, 492), None)
+    ok = not all(c[1] for c in checks)
+    bad += 0 if ok else 1
+    print("%s %-46s %s" % ("ok  " if ok else "WRONG", "a cut outside the window fails",
+                           [c[0] for c in checks if not c[1]]))
+    # And a take that disagrees with the cut.
+    checks, _ = rects_ok({"width": 682, "height": 492}, (47, 40, 686, 493), (48, 40, 684, 492), None)
+    ok = not all(c[1] for c in checks)
+    bad += 0 if ok else 1
+    print("%s %-46s %s" % ("ok  " if ok else "WRONG", "a take that disagrees with the cut fails",
+                           [c[0] for c in checks if not c[1]]))
+    print("%d wrong" % bad)
+    return 0 if bad == 0 else 1
+
+
+def main(argv):
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--log", help="the build's log (prove.log)")
+    p.add_argument("--take", help="the take directory, for take.json")
+    p.add_argument("--clip", help="the clip to check")
+    p.add_argument("--shot", help="the take's own step picture, for the brightness comparison")
+    p.add_argument("--skip-surround", action="store_true")
+    p.add_argument("--selftest", action="store_true")
+    a = p.parse_args(argv)
+    if a.selftest:
+        return selftest()
+
+    failures = []
+
+    def say(name, ok, detail):
+        print("%s %-52s %s" % ("ok  " if ok else "FAIL", name, detail), flush=True)
+        if not ok:
+            failures.append(name)
+
+    log = ""
+    if a.log:
+        with open(a.log, encoding="utf-8", errors="replace") as f:
+            log = f.read()
+    take = None
+    if a.take:
+        with open(a.take, encoding="utf-8", errors="replace") as f:
+            take = json.load(f)
+    parsed = parse_log(log)
+    for name in ("drawn", "cut", "card"):
+        say("the log printed the %s rectangle" % name, parsed[name] is not None,
+            str(parsed[name]) if parsed[name] else "not found in %s" % a.log)
+
+    checks, card = rects_ok(take, parsed["drawn"], parsed["cut"], parsed["card"])
+    for name, ok, detail in checks:
+        say(name, ok, detail)
+
+    if parsed["card"] is None:
+        print("\n%d check(s) failed" % len(failures), flush=True)
+        return 1
+    vw, vh = parsed["card"][0], parsed["card"][1]
+
+    info, err = probe(a.clip)
+    if info is None:
+        say("the clip can be read", False, err)
+        print("\n%d check(s) failed" % len(failures), flush=True)
+        return 1
+    say("the clip can be read", True, "%sx%s, %d frames, %.1fs" % (
+        info["width"], info["height"], info["frames"], info["seconds"]))
+    say("the clip's size is the card plus its margin",
+        (info["width"], info["height"]) == (card[0] + 2 * MARGIN, card[1] + 2 * MARGIN),
+        "clip %sx%s, card %dx%d with a %dpx margin" % (info["width"], info["height"], card[0], card[1], MARGIN))
+    say("the card is where the log said",
+        (card[2], card[3]) == ((info["width"] - card[0]) // 2, MARGIN),
+        "card %dx%d at %d,%d in %sx%s" % (card[0], card[1], card[2], card[3], info["width"], info["height"]))
+    say("the card is the take's own shape",
+        vh and abs(card[0] / card[1] - vw / vh) < 0.01,
+        "card %dx%d for a %dx%d take" % (card[0], card[1], vw, vh))
+
+    if a.shot:
+        shot = yavg([a.shot, "signalstats,metadata=print:file=-"])
+        cm = card_mean(a.clip, (card[0], card[1], card[2], card[3]))
+        say("the clip's card looks like the take's step picture",
+            shot is not None and cm is not None and abs(cm - shot) <= 35,
+            "card %.3f against the picture's %.3f" % (cm or -1, shot or -1))
+
+    if not a.skip_surround:
+        frames = sorted({0, info["frames"] // 2, max(info["frames"] - 1, 0)})
+        for n in frames:
+            v = outside_mean(a.clip, (card[0], card[1], card[2], card[3]), n,
+                             (info["width"], info["height"]))
+            say("frame %d of %d draws nothing outside the card" % (n, info["frames"]),
+                v is not None and v <= 45, "outside the card %.2f (limit 45)" % (v if v is not None else -1))
+
+    print("\n%d check(s) failed" % len(failures) if failures else "\nall checks passed", flush=True)
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

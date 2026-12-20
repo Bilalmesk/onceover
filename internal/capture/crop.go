@@ -113,27 +113,34 @@ func clampRegion(r [4]int, w, h int) ([4]int, bool) {
 	if r[2] <= 0 || r[3] <= 0 {
 		return none, false
 	}
-	x, y := r[0], r[1]
-	if x < 0 {
-		x = 0
+	// The cut goes inside the rectangle it was given, never outside it. Rounding
+	// the origin down to an even pixel - which is what this did - moved the left
+	// and top edges one pixel out of the window, and a column of whatever was
+	// behind the window came with it: two saturated pixels down the edge of the
+	// step pictures, which at their size reads as a window that does not sit
+	// flush. A take is the window and nothing else, so the origin rounds up and
+	// the far edge rounds down. At most one pixel of the window is lost, and
+	// none of the desktop is kept.
+	x0, y0 := r[0], r[1]
+	if x0 < 0 {
+		x0 = 0
 	}
-	if y < 0 {
-		y = 0
+	if y0 < 0 {
+		y0 = 0
 	}
-	x &^= 1
-	y &^= 1
-	if x >= w || y >= h {
+	x1, y1 := r[0]+r[2], r[1]+r[3]
+	if x1 > w {
+		x1 = w
+	}
+	if y1 > h {
+		y1 = h
+	}
+	x, y := (x0+1)&^1, (y0+1)&^1
+	x1, y1 = x1&^1, y1&^1
+	if x1 <= x || y1 <= y {
 		return none, false
 	}
-	cw, ch := r[2], r[3]
-	if x+cw > w {
-		cw = w - x
-	}
-	if y+ch > h {
-		ch = h - y
-	}
-	cw &^= 1
-	ch &^= 1
+	cw, ch := x1-x, y1-y
 	// A window is at least a few hundred pixels; anything under this is a
 	// mis-read rectangle, and cutting the take to it would ruin it.
 	if cw < 160 || ch < 120 {
