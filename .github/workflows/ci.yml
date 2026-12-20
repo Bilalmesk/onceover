@@ -507,7 +507,8 @@ jobs:
             --take (Join-Path $take.FullName "take.json") `
             --clip (Join-Path $out "clip.mp4") `
             --shot (Join-Path $out "guide\shot-01.png") `
-            --steps (Join-Path $out "steps.json")
+            --steps (Join-Path $out "steps.json") `
+            --source (Join-Path $take.FullName "source.mp4")
           if ($LASTEXITCODE -ne 0) {
             throw "the clip is not the take the log describes (clipcheck.py exited $LASTEXITCODE)"
           }

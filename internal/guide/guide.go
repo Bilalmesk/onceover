@@ -53,6 +53,13 @@ type Options struct {
 	Title   string
 	AppName string
 	OCR     bool
+	// ClockMs is how far the video is behind the events, as the build measured
+	// it: the frame showing an event stamped t is the one at source t+ClockMs,
+	// which is why the offset is added and not taken away. Without it the steps
+	// and the picture move together and the correction does nothing - v0.1.6
+	// shipped that, and the proof read the same source frame under a step's
+	// moment at every offset.
+	ClockMs int64
 }
 
 func (o *Options) defaults() {
@@ -146,7 +153,8 @@ func Derive(p *project.Project, cam *camera.Cam, tl *timeline.Map, o Options) ([
 			return nil, err
 		}
 
-		st := Step{N: i + 1, T: a.t, Shot: shot, Kind: a.kind, Click: [2]int{a.x, a.y}, Out: tl.Out(float64(a.t))}
+		st := Step{N: i + 1, T: a.t, Shot: shot, Kind: a.kind, Click: [2]int{a.x, a.y},
+			Out: tl.Out(float64(a.t) + float64(o.ClockMs))}
 
 		// Crop: a window around the control, at native resolution.
 		cw, ch := 1040, 560

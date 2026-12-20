@@ -149,6 +149,21 @@ def card_mean(clip, card, frame=None):
     return mean_luma(clip, vf)
 
 
+def source_box(click, size, w=400, h=240):
+    """A box around the point that was clicked, clamped to the frame.
+
+    The action's own consequence appears at the control that was used, so that
+    is where the picture has to change; a box is enough to catch a dialog
+    opening or a line of text arriving without reading the whole screen.
+    """
+    fw, fh = size
+    x = int(click[0]) - w // 2
+    y = int(click[1]) - h // 2
+    x = max(0, min(x, max(0, fw - w)))
+    y = max(0, min(y, max(0, fh - h)))
+    return (min(w, fw), min(h, fh), x, y)
+
+
 def frame_diffs(clip, card, size=32):
     """How much the card's picture changes from one frame to the next.
 
@@ -186,15 +201,25 @@ def onset(diffs, ms, fps, span_ms=900, quiet=6):
     half = int(span_ms * fps / 1000.0)
     mid = int(ms * fps / 1000.0)
     lo, hi = max(0, mid - half), min(len(diffs), mid + half)
-    best, score = None, 0.0
+    # A threshold in absolute terms would be a number for one camera and one
+    # font size: typing a line of text into a field moves a thumbnail a
+    # hundredth as much as a window opening does. The floor comes from the
+    # window's own noise instead, so the answer is "this frame rose above what
+    # this picture does when nothing happens".
+    window = diffs[lo:hi] or [0.0]
+    floor = max(0.1, 4 * sorted(window)[len(window) // 2])
+    # The earliest frame that rises above the floor, not the biggest: an
+    # action's onset is the first thing it changes, and the largest single
+    # change is as likely to be the fourth character of a word as its first.
+    best = None
     for i in range(lo, hi):
         before = diffs[max(0, i - quiet):i]
         if not before:
             continue
-        rise = diffs[i] - max(before)
-        if rise > score:
-            best, score = i, rise
-    if best is None or score < 2.0:
+        if diffs[i] - max(before) >= floor:
+            best = i
+            break
+    if best is None:
         return None
     at = best * 1000.0 / fps
     return at, at - ms
@@ -336,7 +361,8 @@ def main(argv):
     p.add_argument("--take", help="the take directory, for take.json")
     p.add_argument("--clip", help="the clip to check")
     p.add_argument("--shot", help="the take's own step picture, for the brightness comparison")
-    p.add_argument("--steps", help="the built steps.json, for whether each action lands where the timeline says")
+    p.add_argument("--steps", help="the built steps.json, for whether each action lands where the build put it")
+    p.add_argument("--source", help="the take's own video, where the camera never moves")
     p.add_argument("--skip-surround", action="store_true")
     p.add_argument("--selftest", action="store_true")
     a = p.parse_args(argv)
@@ -409,35 +435,52 @@ def main(argv):
             "frame 0 card %.3f against the picture's %.3f" % (first if first is not None else -1, shot or -1))
 
     # The closed loop. The build measures how far the video is behind the
-    # events and moves every step's moment back by that much; nothing until now
-    # asked whether the step then landed on the action. This reads the picture:
-    # where does the card actually change, against where the timeline put the
-    # step. Two frames is the allowance - the action's own screen update is
-    # inside it, a correction that does not act is not.
-    if a.steps:
-        with open(a.steps, encoding="utf-8", errors="replace") as f:
-            steps = json.load(f)
-        fps = (info["frames"] / info["seconds"]) if info["seconds"] else 0.0
-        if not fps:
-            say("the clip's frame rate can be read", False, "no duration from ffprobe")
+    # events, adds that to every step's moment and prints where each step then
+    # sits in the source. This reads the source instead of the build's claim:
+    # where does the picture around the click actually change, against where
+    # the build put the step. Two frames is the allowance.
+    #
+    # The source, not the clip, because the clip's camera moves: the first
+    # thing that changes in a finished clip is the zoom to the shot, which the
+    # design places before the step on purpose. Measuring that measures the
+    # camera and says nothing about the clock.
+    if a.source:
+        if not a.steps:
+            say("the source can be checked", False, "--source needs --steps to know the steps")
         else:
-            diffs = frame_diffs(a.clip, (card[0], card[1], card[2], card[3]))
-            limit = 2 * 1000.0 / fps
-            measured = 0
-            for st in steps:
-                if st.get("out_ms") is None or st.get("out_ms", -1) < 0:
-                    continue
-                got = onset(diffs, st["out_ms"], fps)
-                if got is None:
-                    continue
-                measured += 1
-                at, off = got
-                say("step %d's action lands where the timeline says" % st.get("n", 0),
-                    abs(off) <= limit,
-                    "out %.0f ms, the picture changes at %.0f ms, off %+.0f ms (limit %.0f)"
-                    % (st["out_ms"], at, off, limit))
-            say("at least one step's action changed the picture", measured > 0,
-                "%d of %d steps measured" % (measured, len(steps)))
+            with open(a.steps, encoding="utf-8", errors="replace") as f:
+                steps = json.load(f)
+            placed = {}
+            for m in re.finditer(r"clock: step (\d+) sits at source (-?\d+) ms", log):
+                placed[int(m.group(1))] = int(m.group(2))
+            sinfo, serr = probe(a.source)
+            if sinfo is None:
+                say("the source can be read", False, serr)
+            else:
+                sfps = (sinfo["frames"] / sinfo["seconds"]) if sinfo["seconds"] else 0.0
+                say("the source can be read", bool(sfps),
+                    "%sx%s, %d frames, %.1fs" % (sinfo["width"], sinfo["height"], sinfo["frames"], sinfo["seconds"]))
+                limit = 2 * 1000.0 / (sfps or 25)
+                measured = 0
+                for st in steps:
+                    n = st.get("n", 0)
+                    if n not in placed:
+                        say("step %d was placed by the build" % n, False, "the build printed no line for it")
+                        continue
+                    click = st.get("click") or [0, 0]
+                    box = source_box(click, (sinfo["width"], sinfo["height"]))
+                    diffs = frame_diffs(a.source, box)
+                    got = onset(diffs, st.get("t", 0), sfps)
+                    if got is None:
+                        continue
+                    measured += 1
+                    at, off = got
+                    say("step %d's moment sits on the action" % n,
+                        abs(at - placed[n]) <= limit,
+                        "the build put it at source %.0f ms, the picture changes at %.0f ms, off %+.0f ms (limit %.0f)"
+                        % (placed[n], at, at - placed[n], limit))
+                say("at least one step's action changed the picture", measured > 0,
+                    "%d of %d steps measured" % (measured, len(steps)))
 
     if not a.skip_surround:
         frames = sorted({0, info["frames"] // 2, max(info["frames"] - 1, 0)})

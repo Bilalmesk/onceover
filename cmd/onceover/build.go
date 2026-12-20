@@ -136,7 +136,7 @@ func buildTake(dir string, o buildOptions) (int, error) {
 	if off != 0 {
 		fmt.Printf("clock: the video is %.1fs behind the events; every step's moment moved back by that much\n", float64(off)/1000)
 	}
-	from := firstTaskMs(p) - float64(stepOpt.Open) - float64(off)
+	from := firstTaskMs(p) - float64(stepOpt.Open) + float64(off)
 	// The timeline starts where the clip does. Cutting the clip but not the
 	// timeline would leave the two disagreeing about which second is which.
 	if float64(front) > from {
@@ -164,7 +164,7 @@ func buildTake(dir string, o buildOptions) (int, error) {
 		}
 	}
 	steps, err := guide.Derive(p, cam, tl, guide.Options{
-		OCR: !o.NoOCR, RTL: o.RTL, Title: o.Title, AppName: o.App,
+		OCR: !o.NoOCR, RTL: o.RTL, Title: o.Title, AppName: o.App, ClockMs: off,
 	})
 	if err != nil {
 		return 0, fmt.Errorf("guide: %w", err)
@@ -184,6 +184,16 @@ func buildTake(dir string, o buildOptions) (int, error) {
 		return 0, fmt.Errorf("steps: %w", err)
 	}
 	shots := stepcut.Build(shiftActions(stepActions(steps, p.Events), off), p.Take.Width, p.Take.Height, stepOpt)
+	// Where each step's moment lands in the source, printed whether the build
+	// is quiet or not: the proof reads these against the frames to check that
+	// the clock correction put the step on the action rather than near it.
+	for _, st := range steps {
+		if st.Out < 0 {
+			continue
+		}
+		fmt.Printf("clock: step %d sits at source %.0f ms (event %d, offset %d ms)\n",
+			st.N, tl.Src(st.Out), st.T, off)
+	}
 	if !o.Quiet && len(shots) > 0 {
 		held := 0
 		for _, sh := range shots {
@@ -332,9 +342,10 @@ func clipSize(vw, vh int) (int, int) {
 // stepActions is what the video needs to know about each step: when it starts,
 // when the action ends, where the pointer was and, when the accessibility tree
 // knew it, the control's own rectangle to frame it by.
-// shiftActions moves every action back by the measured clock offset, so an
+// shiftActions moves every action forward by the measured clock offset, so an
 // action stamped at the moment of the click is looked for at the frame the
-// click is actually on.
+// click is actually on. The video is behind the events, so that frame is
+// later in the source than the stamp, not earlier.
 func shiftActions(acts []stepcut.Action, off int64) []stepcut.Action {
 	if off == 0 {
 		return acts
@@ -342,8 +353,8 @@ func shiftActions(acts []stepcut.Action, off int64) []stepcut.Action {
 	out := make([]stepcut.Action, len(acts))
 	copy(out, acts)
 	for i := range out {
-		out[i].From -= off
-		out[i].To -= off
+		out[i].From += off
+		out[i].To += off
 		if out[i].From < 0 {
 			out[i].From = 0
 		}
