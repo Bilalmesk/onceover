@@ -506,7 +506,8 @@ jobs:
           python scripts/clipcheck.py --log $proveLog `
             --take (Join-Path $take.FullName "take.json") `
             --clip (Join-Path $out "clip.mp4") `
-            --shot (Join-Path $out "guide\shot-01.png")
+            --shot (Join-Path $out "guide\shot-01.png") `
+            --steps (Join-Path $out "steps.json")
           if ($LASTEXITCODE -ne 0) {
             throw "the clip is not the take the log describes (clipcheck.py exited $LASTEXITCODE)"
           }

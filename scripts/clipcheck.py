@@ -149,6 +149,49 @@ def card_mean(clip, card, frame=None):
     return mean_luma(clip, vf)
 
 
+def frame_diffs(clip, card, size=32):
+    """How much the card's picture changes from one frame to the next.
+
+    The clock correction is open-loop: the build measures how far the video is
+    behind the events, applies it, and nothing checks the result. This is the
+    closed loop - it reads the picture instead of the build's own claim. Each
+    frame is reduced to a 32x32 grey thumbnail of the card and compared with
+    the frame before it, so the answer is about what a person would see change
+    rather than about encoder noise.
+    """
+    cw, ch, cx, cy = card
+    vf = "crop=%d:%d:%d:%d,scale=%d:%d,format=gray" % (cw, ch, cx, cy, size, size)
+    r = subprocess.run(["ffmpeg", "-v", "error", "-i", clip, "-vf", vf,
+                        "-f", "rawvideo", "-"], capture_output=True)
+    buf = r.stdout or b""
+    n = size * size
+    frames = [buf[i * n:(i + 1) * n] for i in range(len(buf) // n)]
+    return [sum(abs(a - b) for a, b in zip(frames[i], frames[i + 1])) / float(n)
+            for i in range(len(frames) - 1)]
+
+
+def onset(diffs, ms, fps, span_ms=900, quiet=6, thr=2.0):
+    """Where the step's action starts showing in the picture, in clip ms.
+
+    The first frame that changes after a run of still ones, nearest the step's
+    moment: an action's consequence begins at a frame, and the biggest
+    single-frame difference is as likely to be the middle of a menu opening as
+    its start. Returns (clip_ms, off_ms) or None when nothing changed.
+    """
+    half = int(span_ms * fps / 1000.0)
+    mid = int(ms * fps / 1000.0)
+    lo, hi = max(0, mid - half), min(len(diffs), mid + half)
+    found = []
+    for i in range(lo, hi):
+        if diffs[i] >= thr and all(x < thr for x in diffs[max(0, i - quiet):i]):
+            found.append(i)
+    if not found:
+        return None
+    best = min(found, key=lambda i: abs(i * 1000.0 / fps - ms))
+    at = best * 1000.0 / fps
+    return at, at - ms
+
+
 def outside_mean(clip, card, frame, size):
     """Mean luma of everything outside the card, in one frame.
 
@@ -253,6 +296,28 @@ def selftest():
     bad += 0 if ok else 1
     print("%s %-46s %s" % ("ok  " if ok else "WRONG", "a take that disagrees with the cut fails",
                            [c[0] for c in checks if not c[1]]))
+    # The closed loop itself, on synthetic frames: a still clip that changes at
+    # 1600 ms. A step whose moment is 1604 is the same moment; one whose moment
+    # is 2260 is a third of a second away and has to be caught. Without the
+    # second case this check would pass on a measurement that never moved.
+    fps = 30.0
+    diffs = [0.2] * 120
+    for i in range(48, 52):
+        diffs[i] = 6.0
+    near = onset(diffs, 1604, fps)
+    far = onset(diffs, 2260, fps)
+    ok = (near is not None and abs(near[1]) <= 2 * 1000.0 / fps
+          and far is not None and abs(far[1]) > 2 * 1000.0 / fps)
+    bad += 0 if ok else 1
+    print("%s %-46s %s" % ("ok  " if ok else "WRONG", "a change at the step's moment passes, a late one fails",
+                           "near %s, far %s" % (None if near is None else round(near[1]),
+                                                None if far is None else round(far[1]))))
+    # And a clip where nothing ever changes cannot prove anything, so it is not
+    # allowed to look like a pass.
+    still = onset([0.1] * 120, 1000, fps)
+    bad += 0 if still is None else 1
+    print("%s %-46s %s" % ("ok  " if still is None else "WRONG", "a still clip measures nothing", still))
+
     print("%d wrong" % bad)
     return 0 if bad == 0 else 1
 
@@ -263,6 +328,7 @@ def main(argv):
     p.add_argument("--take", help="the take directory, for take.json")
     p.add_argument("--clip", help="the clip to check")
     p.add_argument("--shot", help="the take's own step picture, for the brightness comparison")
+    p.add_argument("--steps", help="the built steps.json, for whether each action lands where the timeline says")
     p.add_argument("--skip-surround", action="store_true")
     p.add_argument("--selftest", action="store_true")
     a = p.parse_args(argv)
@@ -329,6 +395,37 @@ def main(argv):
         say("the clip's first frame is the take's window",
             shot is not None and first is not None and abs(first - shot) <= 35,
             "frame 0 card %.3f against the picture's %.3f" % (first if first is not None else -1, shot or -1))
+
+    # The closed loop. The build measures how far the video is behind the
+    # events and moves every step's moment back by that much; nothing until now
+    # asked whether the step then landed on the action. This reads the picture:
+    # where does the card actually change, against where the timeline put the
+    # step. Two frames is the allowance - the action's own screen update is
+    # inside it, a correction that does not act is not.
+    if a.steps:
+        with open(a.steps, encoding="utf-8", errors="replace") as f:
+            steps = json.load(f)
+        fps = (info["frames"] / info["seconds"]) if info["seconds"] else 0.0
+        if not fps:
+            say("the clip's frame rate can be read", False, "no duration from ffprobe")
+        else:
+            diffs = frame_diffs(a.clip, (card[0], card[1], card[2], card[3]))
+            limit = 2 * 1000.0 / fps
+            measured = 0
+            for st in steps:
+                if st.get("out_ms") is None or st.get("out_ms", -1) < 0:
+                    continue
+                got = onset(diffs, st["out_ms"], fps)
+                if got is None:
+                    continue
+                measured += 1
+                at, off = got
+                say("step %d's action lands where the timeline says" % st.get("n", 0),
+                    abs(off) <= limit,
+                    "out %.0f ms, the picture changes at %.0f ms, off %+.0f ms (limit %.0f)"
+                    % (st["out_ms"], at, off, limit))
+            say("at least one step's action changed the picture", measured > 0,
+                "%d of %d steps measured" % (measured, len(steps)))
 
     if not a.skip_surround:
         frames = sorted({0, info["frames"] // 2, max(info["frames"] - 1, 0)})
