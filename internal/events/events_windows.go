@@ -99,6 +99,7 @@ type Recorder struct {
 	originY   int
 	typing    []rune
 	typeAt    int64
+	typeStart int64
 	typeX     int
 	typeY     int
 	lastMove  int64
@@ -116,6 +117,7 @@ type Recorder struct {
 	nextID      int64
 	typeID      int64
 	answers     map[int64]treeAnswer
+	answered    map[int64]bool
 	outstanding int64
 
 	mouseHook uintptr
@@ -171,7 +173,7 @@ var (
 func Start(originX, originY int) (*Recorder, error) {
 	r := &Recorder{originX: originX, originY: originY, done: make(chan struct{}),
 		names: make(chan nameQuery, 64), stopAsk: make(chan struct{}, 1),
-		answers: map[int64]treeAnswer{}}
+		answers: map[int64]treeAnswer{}, answered: map[int64]bool{}}
 	ready := make(chan error, 1)
 	go r.nameWorker()
 	go r.stopWatcher()
@@ -271,9 +273,10 @@ func (r *Recorder) flushTypingLocked() {
 	r.typing = r.typing[:0]
 	id := r.typeID
 	r.typeID = 0
-	e := model.Event{T: r.typeAt, Type: "type", X: r.typeX, Y: r.typeY, Text: text, ID: id}
+	e := model.Event{T: r.typeAt, Start: r.typeStart, Type: "type", X: r.typeX, Y: r.typeY, Text: text, ID: id}
 	if a, ok := r.answers[id]; ok {
 		r.applyTreeAnswer(&e, a)
+		r.answered[id] = true
 		delete(r.answers, id)
 	}
 	r.ev = append(r.ev, e)
@@ -302,6 +305,11 @@ func (r *Recorder) pollForeground() {
 				continue
 			}
 			r.lastWin = title
+			// A different window is a different field: the run of typing that
+			// ended here is not the run that starts there.
+			r.mu.Lock()
+			r.flushTypingLocked()
+			r.mu.Unlock()
 			r.add(model.Event{T: model.Now(), Type: "focus", Title: title})
 		}
 	}
@@ -332,7 +340,10 @@ func (r *Recorder) Stop() []model.Event {
 		// An answer still on its way belongs to this take: the last thing a
 		// person typed is exactly the field the guide has to name, and a
 		// recording stopped a moment after the typing would otherwise lose it.
-		deadline := time.Now().Add(1500 * time.Millisecond)
+		// The wait has to be at least as long as a question's own deadline, or a
+		// run whose answer is still coming is written without it - and a run
+		// written without an answer is a run whose text was kept.
+		deadline := time.Now().Add(3 * time.Second)
 		for time.Now().Before(deadline) {
 			if atomic.LoadInt64(&r.outstanding) == 0 {
 				break
@@ -346,6 +357,19 @@ func (r *Recorder) Stop() []model.Event {
 		case <-r.done:
 		case <-time.After(2 * time.Second):
 		}
+		// Fail closed on the last question: a typed run whose answer never came
+		// is withheld, because the one thing that cannot be recovered is a
+		// password written into a take.
+		r.mu.Lock()
+		for i := range r.ev {
+			if r.ev[i].Type != "type" || r.ev[i].Sens || r.answered[r.ev[i].ID] {
+				continue
+			}
+			r.ev[i].Sens = true
+			r.ev[i].SensWhy = "no-answer"
+			r.ev[i].Text = ""
+		}
+		r.mu.Unlock()
 	})
 	return r.Snapshot()
 }
@@ -373,6 +397,14 @@ func mouseProc(nCode int32, wParam uintptr, lParam uintptr) uintptr {
 				if wParam == wmRButtonDn {
 					button = 2
 				}
+				// A click ends the run of typing before it. Without this, typing a
+				// username, clicking the password box and typing again inside the
+				// idle window makes one run named after the username field, with
+				// the password's characters inside it - and the field that was
+				// asked about is the wrong one, so nothing is withheld.
+				r.mu.Lock()
+				r.flushTypingLocked()
+				r.mu.Unlock()
 				r.lastClick = now
 				id := r.add(model.Event{T: now, Type: "click", X: x, Y: y, Button: button})
 				r.askName(id, int(ms.Pt.X), int(ms.Pt.Y))
@@ -419,6 +451,7 @@ func keyProc(nCode int32, wParam uintptr, lParam uintptr) uintptr {
 				if len(r.typing) == 0 {
 					cx, cy := cursor()
 					r.typeAt = now
+					r.typeStart = now
 					r.typeX, r.typeY = cx-r.originX, cy-r.originY
 					r.typeID = r.newIDLocked()
 					askID, askX, askY = r.typeID, cx, cy
@@ -776,6 +809,7 @@ func (r *Recorder) answer(q nameQuery) {
 		if r.ev[i].ID != q.id {
 			continue
 		}
+		r.answered[q.id] = true
 		if ours {
 			r.ev[i].Drop = true
 		} else {

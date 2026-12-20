@@ -14,6 +14,9 @@ import (
 type Span struct {
 	Start, End float64 // ms; End 0 means to the end of the take
 	Rect       image.Rectangle
+	// Whole hides the entire frame: used when a run was withheld and no
+	// rectangle is known for it.
+	Whole bool
 }
 
 // Spans derives the redactions from the event stream.
@@ -24,13 +27,25 @@ func Spans(evs []model.Event) []Span {
 			continue
 		}
 		r := image.Rect(0, 0, 0, 0)
+		whole := false
 		if len(e.Field) == 4 {
 			r = image.Rect(e.Field[0], e.Field[1], e.Field[0]+e.Field[2], e.Field[1]+e.Field[3])
 		} else {
-			// No field geometry: cover the control the typing started in.
-			r = image.Rect(e.X-150, e.Y-24, e.X+150, e.Y+24)
+			// No field geometry. The run was withheld because no tree named the
+			// control, so there is no rectangle to blur and guessing one leaves
+			// the text visible beside the guess: the whole frame is hidden
+			// instead. A missing label costs a person ten seconds; a password in
+			// a video cannot be taken back.
+			whole = true
 		}
-		out = append(out, Span{Start: float64(e.T), End: 0, Rect: r})
+		// The span begins when the run began, not at its last keystroke: T is
+		// the last key, and a blur that starts there leaves every frame of the
+		// typing itself showing what was typed.
+		start := e.T
+		if e.Start != 0 && e.Start < start {
+			start = e.Start
+		}
+		out = append(out, Span{Start: float64(start), End: 0, Rect: r, Whole: whole})
 	}
 	return out
 }
@@ -40,6 +55,10 @@ func Spans(evs []model.Event) []Span {
 func Blur(img *image.RGBA, spans []Span, t float64, radius int) {
 	for _, s := range spans {
 		if t < s.Start || (s.End > 0 && t > s.End) {
+			continue
+		}
+		if s.Whole {
+			BoxBlur(img, img.Bounds(), radius)
 			continue
 		}
 		BoxBlur(img, s.Rect, radius)

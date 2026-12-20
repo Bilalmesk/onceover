@@ -25,7 +25,11 @@ type Event struct {
 	Key    string `json:"key,omitempty"`    // "Enter", "ctrl+s"
 	Text   string `json:"text,omitempty"`   // typed run
 	Title  string `json:"title,omitempty"`  // foreground window title
-	Sens   bool   `json:"sensitive,omitempty"`
+	// Start is when a run of typing began, when it differs from T: T is the
+	// last keystroke, and a redaction that begins there leaves every frame of
+	// the typing itself unblurred. Epoch milliseconds, like T.
+	Start int64 `json:"start,omitempty"`
+	Sens  bool  `json:"sensitive,omitempty"`
 	// SensWhy says which of the reasons made a run private, so a report can
 	// say why a step has no text instead of leaving a person to guess:
 	// "password" when a tree said the field holds private text, "no-control"

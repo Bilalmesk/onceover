@@ -238,9 +238,19 @@ func Derive(p *project.Project, cam *camera.Cam, tl *timeline.Map, o Options) ([
 		}
 
 		if a.sens {
-			// Blur the whole field, not just the text run.
-			r := image.Rect(a.field[0]-x0-6, a.field[1]-y0-6, a.field[0]-x0+a.field[2]+6, a.field[1]-y0+a.field[3]+6)
-			blurRegion(shotImg, r.Inset(-4).Intersect(shotImg.Bounds()))
+			// Blur the whole field, not just the text run - and when there is no
+			// field to blur, blur the picture. A run can be withheld because the
+			// tree named no control at all, and in that case there is no
+			// rectangle: guessing one would leave the text that was withheld
+			// visible in the guide, which is the one outcome the rule exists to
+			// prevent. The old code indexed a.field[0] unconditionally and
+			// panicked on exactly that take.
+			if len(a.field) == 4 {
+				r := image.Rect(a.field[0]-x0-6, a.field[1]-y0-6, a.field[0]-x0+a.field[2]+6, a.field[1]-y0+a.field[3]+6)
+				blurRegion(shotImg, r.Inset(-4).Intersect(shotImg.Bounds()))
+			} else {
+				blurRegion(shotImg, shotImg.Bounds())
+			}
 		}
 		// The walkthrough gets the same picture without the outline and the
 		// badge: it draws its own highlight, and two boxes on one control read

@@ -222,5 +222,10 @@ Write-Host "a Chromium password field is seen as private by $($chromeBy -join ' 
 if ($recChrome.Typed -notmatch 'sensitive=true') {
   throw "a typing run into a Chromium password field was not marked private: $($recChrome.Typed)"
 }
+# And for the right reason: the no-control fallback also withholds, so
+# sensitive=true alone would pass on a tree that saw nothing at all.
+if ($recChrome.Typed -notmatch 'because="password"') {
+  throw "a Chromium password run was withheld, but not because a tree called it private: $($recChrome.Typed)"
+}
 
 Write-Host "PASS: a password box is private in a Win32 control ($winFormsBy) and in Chromium ($($chromeBy -join ', ')), and neither take keeps the text"

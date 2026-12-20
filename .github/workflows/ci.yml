@@ -531,8 +531,11 @@ jobs:
           $edge = Select-String -Path $proveLog -Pattern "crop: the take's left edge" | Select-Object -Last 1
           if (-not $edge) { throw "the prove never said where the take's left edge came from" }
           Write-Host $edge.Line
-          if ($edge.Line -notmatch "the window's own" -and $edge.Line -notmatch "moved in") {
+          if ($edge.Line -match "is the desktop, not the window") {
             throw "the take's left edge is the desktop, not the window: $($edge.Line)"
+          }
+          if ($edge.Line -match "starts at the screen's left edge") {
+            Write-Host "the take's left edge could not be checked: the window is maximised, so there is no column outside it"
           }
           $dx = [int]$drawn.Groups[1].Value; $dy = [int]$drawn.Groups[2].Value
           $dw = [int]$drawn.Groups[3].Value; $dh = [int]$drawn.Groups[4].Value

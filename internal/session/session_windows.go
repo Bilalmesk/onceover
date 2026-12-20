@@ -111,7 +111,8 @@ func checkLeftEdge(dir string, region [4]int, found bool, width int) ([4]int, st
 	if region[0] < 2 {
 		// A maximised window has no column outside it. Saying so is the honest
 		// answer; passing by default would make the check worthless on the
-		// commonest window state there is.
+		// commonest window state there is, and failing the build for it would
+		// make the check red for something nobody can fix.
 		return region, logline.EdgeNoOutside(region)
 	}
 	percent, distinct, away, err := capture.LeftEdge(dir, region, width)
@@ -121,13 +122,12 @@ func checkLeftEdge(dir string, region [4]int, found bool, width int) ([4]int, st
 	// It measures and reports; it does not move the cut. It used to, on the
 	// theory that a column with many colours was wallpaper rather than a
 	// window's border - and a real take showed the theory is wrong: the window's
-	// own left edge at 47,40 had 28 colours down it, because a window's edge is
-	// anti-aliased and rounded, not a flat line. Moving the cut on that reading
-	// took six pixels off the window and failed the build's own rule that a cut
-	// loses at most two pixels a side. So the numbers are printed and the crop
-	// stays where the window is until the numbers say something they can be
-	// trusted on.
-	return region, logline.Edge(region, region, 0, percent, distinct, away)
+	// own left edge had 353 colours down it, because a window's edge is
+	// anti-aliased and rounded, not a flat line. So the numbers are printed and
+	// the verdict is the numbers': an edge that matches the desktop beside it or
+	// elsewhere on the frame is called desktop, and one that does neither is
+	// called the window's own.
+	return region, logline.Edge(region, percent, distinct, away)
 }
 
 // targetTitle is the window the person spent the take in: the title that was in

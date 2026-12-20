@@ -327,7 +327,9 @@ func LeftEdge(dir string, region [4]int, frameWidth int) (percent, distinct, awa
 		if a[0] == b[0] && a[1] == b[1] && a[2] == b[2] {
 			same++
 		}
-		seen[uint32(a[0])<<16|uint32(a[1])<<8|uint32(a[2])] = true
+		// The edge column is the one inside the region; the one outside it is
+		// the desktop and its colour count says nothing about the take.
+		seen[uint32(b[0])<<16|uint32(b[1])<<8|uint32(b[2])] = true
 	}
 	// And the same column against a column of desktop well away from the
 	// window, on the far side of it: if the edge is the desktop, it looks like

@@ -37,22 +37,19 @@ func Cut(title string, cut, drawn [4]int) string {
 //
 // A window's border does not continue the desktop behind it, so a region whose
 // edge matches the column outside it on most rows is carrying a strip of the
-// desktop into the take. The line says which of the three happened - the edge
-// was the window's, it was the desktop and was moved in, or it is still the
-// desktop - and it carries both rectangles, because "moved in 4 px" without the
-// window's own rectangle is a number nobody can check.
-func Edge(asked, used [4]int, moved, percent, distinct, away int) string {
-	switch {
-	case moved == 0:
-		return fmt.Sprintf("crop: the take's left edge is the window's own at x=%d (the column outside it differs on %d%% of rows, the edge has %d colours, and it matches the desktop elsewhere on %d%% of rows; the window is at %d,%d %dx%d)",
-			used[0], 100-percent, distinct, away, asked[0], asked[1], asked[2], asked[3])
-	case percent < 90:
-		return fmt.Sprintf("crop: the take's left edge was the desktop, so it moved in %d px: the window is at %d,%d %dx%d and the take is %d,%d %dx%d (the column outside it now differs on %d%% of rows, the edge has %d colours, and it matches the desktop elsewhere on %d%% of rows)",
-			moved, asked[0], asked[1], asked[2], asked[3], used[0], used[1], used[2], used[3], 100-percent, distinct, away)
-	default:
-		return fmt.Sprintf("crop: the take's left edge is still the desktop after %d px: the window is at %d,%d %dx%d and the take is %d,%d %dx%d (the column outside it matches on %d%% of rows, the edge has %d colours, and it matches the desktop elsewhere on %d%% of rows)",
-			moved, asked[0], asked[1], asked[2], asked[3], used[0], used[1], used[2], used[3], percent, distinct, away)
+// desktop into the take. The verdict is the numbers': desktop when the edge
+// matches the column beside it or a column of desktop elsewhere on the same
+// frame, the window's own when it matches neither. All three numbers are
+// printed either way, because the verdict has been wrong before on thin numbers
+// and a reader has to be able to see that for themselves.
+func Edge(region [4]int, percent, distinct, away int) string {
+	desktop := percent >= 90 || away >= 90
+	verdict := "the window's own"
+	if desktop {
+		verdict = "the desktop, not the window"
 	}
+	return fmt.Sprintf("crop: the take's left edge at x=%d is %s (the column outside it differs on %d%% of rows, the edge has %d colours, and it matches the desktop elsewhere on %d%% of rows; the window is at %d,%d %dx%d)",
+		region[0], verdict, 100-percent, distinct, away, region[0], region[1], region[2], region[3])
 }
 
 // EdgeNoOutside is the case a maximised window produces: its left edge is the

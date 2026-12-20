@@ -39,6 +39,11 @@ function ProbeRun([int]$x, [int]$y, [string]$tag) {
   Write-Host "--- probe at $x,$y ($tag) ---"
   Write-Host $out
   if ($p.ExitCode -ne 0) { throw "the probe exited $($p.ExitCode) at $x,$y ($tag): $out" }
+  # A rectangle is only in the same space as a captured frame because the
+  # process is DPI aware; in any other space this proof validates nothing.
+  if ($out -notmatch 'dpi process=system') {
+    throw "the probe is not DPI aware, so its rectangles are not the recorder's: $out"
+  }
   return $out
 }
 
