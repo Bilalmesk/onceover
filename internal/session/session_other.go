@@ -13,7 +13,7 @@ import (
 type Session struct{}
 
 // Start reports that recording from the app is Windows-only.
-func Start(dir, name string, fps int) (*Session, error) {
+func Start(dir, name string, fps int, onStop func()) (*Session, error) {
 	return nil, errors.New("recording from the app is Windows-only; use `onceover record` on this platform")
 }
 

@@ -35,6 +35,8 @@
   .rec{display:inline-flex;align-items:center;gap:10px;height:44px;padding:0 20px;border-radius:12px;
     border:none;background:var(--accent);color:#fff;font:inherit;font-size:14.5px;font-weight:650;
     cursor:pointer;box-shadow:0 8px 22px rgba(99,102,241,.35)}
+  .topright{display:flex;flex-direction:column;align-items:flex-end;gap:8px}
+  .hint{color:#6f819c;font-size:12px}
   .dot{width:10px;height:10px;border-radius:50%;background:#fff;box-shadow:0 0 0 4px rgba(255,255,255,.18)}
   .grid{margin-top:26px;display:grid;grid-template-columns:1.35fr 1fr;gap:22px;align-items:start}
   .card{background:var(--panel);border:1px solid var(--line);border-radius:16px;overflow:hidden}
@@ -118,7 +120,10 @@
         <h1 data-s="title">Your takes</h1>
         <div class="sub" data-s="tagline">Record a task once. Get the clip, the guide and the walkthrough.</div>
       </div>
-      <button class="rec"><span class="dot"></span><span data-s="record">Record</span></button>
+      <div class="topright">
+        <button class="rec"><span class="dot"></span><span data-s="record">Record</span></button>
+        <div class="hint" data-s="stopHint">Ctrl+Alt+S stops a recording</div>
+      </div>
     </div>
 
     <div class="grid">
@@ -168,7 +173,7 @@
 const EN = {
   library:"Library", recording:"Recording", settings:"Settings", title:"Your takes",
   tagline:"Record a task once. Get the clip, the guide and the walkthrough.",
-  record:"Record", ready:"Ready", takeTitle:"How to create an invoice in Ledgerly",
+  record:"Record", stopHint:"Ctrl+Alt+S stops a recording", ready:"Ready", takeTitle:"How to create an invoice in Ledgerly",
   takeMeta:"7 steps · 15.9 s clip · recorded 19 December 2026",
   clip:"Clip", guide:"Guide", walk:"Walkthrough", stepsHead:"Steps",
   s1:'Click "New invoice"', s2:'Type "Acme Studios"', s2d:"Customer field",
@@ -186,7 +191,7 @@ const EN = {
 const AR = {
   library:"المكتبة", recording:"التسجيل", settings:"الإعدادات", title:"تسجيلاتك",
   tagline:"سجّل المهمة مرة واحدة، واحصل على المقطع والدليل والجولة التفاعلية.",
-  record:"تسجيل", ready:"جاهز", takeTitle:"كيف تُنشئ فاتورة في Ledgerly",
+  record:"تسجيل", stopHint:"Ctrl+Alt+S لإيقاف التسجيل", ready:"جاهز", takeTitle:"كيف تُنشئ فاتورة في Ledgerly",
   takeMeta:"7 خطوات · مقطع 15.9 ثانية · سُجّل في 19 ديسمبر 2026",
   clip:"المقطع", guide:"الدليل", walk:"الجولة التفاعلية", stepsHead:"الخطوات",
   s1:'اضغط على «فاتورة جديدة»', s2:'اكتب «Acme Studios»', s2d:"حقل العميل",

@@ -171,11 +171,13 @@ jobs:
 
           Invoke-RestMethod -Method Post "$base/api/session/start?token=$tok" | Out-Null
           Start-Sleep -Seconds 4
+          # Stopping the recording starts its build: there is one place a build
+          # begins, so a take stopped by the stop key with the window out of the
+          # way and a take stopped by a click produce the same thing.
           $stopped = Invoke-RestMethod -Method Post "$base/api/session/stop?token=$tok"
-          Write-Host "recorded $($stopped.take) for $($stopped.seconds) s"
+          Write-Host "recorded $($stopped.take); the engine is building it"
           if (-not $stopped.take) { throw "no take came back" }
 
-          Invoke-RestMethod -Method Post "$base/api/build?take=$($stopped.take)&token=$tok" | Out-Null
           $st = $null
           $deadline = (Get-Date).AddSeconds(300)
           while ((Get-Date) -lt $deadline) {
@@ -246,7 +248,28 @@ jobs:
           }
           $clip = Get-Item (Join-Path $out "clip.mp4")
           if ($clip.Length -lt 20000) { throw "the window's clip is only $($clip.Length) bytes" }
-          Write-Host "the installed app recorded and built $($take.Name): clip $($clip.Length) bytes"
+
+          # The three things the artifact is judged on, checked rather than
+          # described: the take is of the window the task happened in and not of
+          # the whole desktop, the steps are named, and none of them is the
+          # operator stopping the recording.
+          $tk = Get-Content (Join-Path $take.FullName "take.json") -Raw | ConvertFrom-Json
+          Write-Host "the take is $($tk.width)x$($tk.height)"
+          if ($tk.width -ge 1000 -and $tk.height -ge 700) {
+            throw "the take is the whole desktop ($($tk.width)x$($tk.height)), not the window the task happened in"
+          }
+          $steps = @(Get-Content (Join-Path $out "steps.json") -Raw | ConvertFrom-Json)
+          foreach ($s in $steps) { Write-Host ("step {0}: {1}" -f $s.n, $s.title) }
+          if ($steps.Count -lt 2) { throw "the guide has $($steps.Count) step(s)" }
+          foreach ($s in $steps) {
+            if ($s.title -eq "Click here" -or $s.title -eq "Click on the screen") {
+              throw "a step says '$($s.title)': nothing named it and nothing described it"
+            }
+            if ($s.title -match "(?i)stop") {
+              throw "the guide records the operator stopping the recording: $($s.title)"
+            }
+          }
+          Write-Host "the installed app recorded and built $($take.Name): clip $($clip.Length) bytes, $($steps.Count) named steps"
           Copy-Item -Recurse $out "built-from-the-window" -Force
           & (Join-Path $target "uninstall.exe") --uninstall --silent
 

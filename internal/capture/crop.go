@@ -1,0 +1,246 @@
+package capture
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+
+	"github.com/Bilalmesk/onceover/internal/model"
+)
+
+// CropOptions say what part of a finished capture is the task.
+//
+// A take is captured from the whole desktop, because the window a person works
+// in is not known until they start working in it. Once the take is over, it is:
+// the window the task happened in is the picture the guide and the clip should
+// be made of, and everything else - the wallpaper, the taskbar, this app's own
+// window - is not part of the task and does not belong in the artifact.
+type CropOptions struct {
+	// Region is the rectangle to keep, in the capture's own pixels. Zero keeps
+	// everything.
+	Region [4]int
+}
+
+// CropTake cuts a finished take down to the region the task happened in: the
+// frames are re-cut, the frame size in take.json follows, and every event moves
+// into the new origin. Events that fall outside are dropped, because a click
+// that is not in the picture is not a step in the picture.
+//
+// It returns the region actually applied, which is the requested one clamped to
+// the capture and made even for the encoder.
+func CropTake(dir string, o CropOptions) ([4]int, error) {
+	var none [4]int
+	take, evs, err := readTake(dir)
+	if err != nil {
+		return none, err
+	}
+	region, keep := clampRegion(o.Region, take.Width, take.Height)
+
+	evs, changed := shiftEvents(evs, region, keep)
+
+	if !keep {
+		// Nothing to cut, but the events still have to lose the clicks that were
+		// not part of the task.
+		if changed {
+			if err := model.SaveEvents(filepath.Join(dir, "events.jsonl"), evs); err != nil {
+				return none, err
+			}
+		}
+		return none, nil
+	}
+
+	src := filepath.Join(dir, "source.mp4")
+	tmp := filepath.Join(dir, "source-crop.mp4")
+	ff, err := ffmpegTool()
+	if err != nil {
+		return none, err
+	}
+	cmd := exec.Command(ff, "-y", "-v", "error",
+		"-i", src,
+		"-vf", fmt.Sprintf("crop=%d:%d:%d:%d", region[2], region[3], region[0], region[1]),
+		"-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "14",
+		"-pix_fmt", "yuv420p", "-movflags", "+faststart", tmp)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		_ = os.Remove(tmp)
+		return none, fmt.Errorf("crop %v: %w: %s", region, err, lastLine(out))
+	}
+	// The cut file replaces the capture only once it is whole, so a failed crop
+	// leaves a take that can still be built.
+	if err := os.Rename(tmp, src); err != nil {
+		_ = os.Remove(tmp)
+		return none, err
+	}
+
+	take.Width, take.Height = region[2], region[3]
+	if err := writeTake(dir, take); err != nil {
+		return none, err
+	}
+	if err := model.SaveEvents(filepath.Join(dir, "events.jsonl"), evs); err != nil {
+		return none, err
+	}
+	return region, nil
+}
+
+func readTake(dir string) (*model.Take, []model.Event, error) {
+	b, err := os.ReadFile(filepath.Join(dir, "take.json"))
+	if err != nil {
+		return nil, nil, err
+	}
+	var t model.Take
+	if err := json.Unmarshal(b, &t); err != nil {
+		return nil, nil, err
+	}
+	if t.Width <= 0 || t.Height <= 0 {
+		return nil, nil, errors.New("take.json has no frame size")
+	}
+	evs, err := model.LoadEvents(filepath.Join(dir, "events.jsonl"))
+	if err != nil {
+		return nil, nil, err
+	}
+	return &t, evs, nil
+}
+
+// clampRegion trims a requested region to the capture and makes it even, which
+// the 4:2:0 encoder requires. A region that is not a real part of the picture -
+// empty, or a sliver - is refused rather than turned into a one-pixel clip.
+func clampRegion(r [4]int, w, h int) ([4]int, bool) {
+	var none [4]int
+	if r[2] <= 0 || r[3] <= 0 {
+		return none, false
+	}
+	x, y := r[0], r[1]
+	if x < 0 {
+		x = 0
+	}
+	if y < 0 {
+		y = 0
+	}
+	x &^= 1
+	y &^= 1
+	if x >= w || y >= h {
+		return none, false
+	}
+	cw, ch := r[2], r[3]
+	if x+cw > w {
+		cw = w - x
+	}
+	if y+ch > h {
+		ch = h - y
+	}
+	cw &^= 1
+	ch &^= 1
+	// A window is at least a few hundred pixels; anything under this is a
+	// mis-read rectangle, and cutting the take to it would ruin it.
+	if cw < 160 || ch < 120 {
+		return none, false
+	}
+	if cw >= w-2 && ch >= h-2 {
+		return none, false // already the whole picture
+	}
+	return [4]int{x, y, cw, ch}, true
+}
+
+// shiftEvents moves events into the region's own coordinates and drops the ones
+// that are not in the picture. It reports whether anything changed, so a take
+// with nothing to cut and nothing to drop is not rewritten.
+func shiftEvents(evs []model.Event, region [4]int, keep bool) ([]model.Event, bool) {
+	ox, oy := 0, 0
+	w, h := 0, 0
+	if keep {
+		ox, oy, w, h = region[0], region[1], region[2], region[3]
+	}
+	out := make([]model.Event, 0, len(evs))
+	changed := false
+	for _, e := range evs {
+		// A click in the app's own window is the operator stopping the
+		// recording, not part of the task.
+		if e.Drop {
+			changed = true
+			continue
+		}
+		switch e.Type {
+		case "click", "move", "scroll", "drag":
+			x, y := e.X-ox, e.Y-oy
+			if keep && (x < 0 || y < 0 || x >= w || y >= h) {
+				changed = true
+				continue
+			}
+			if x != e.X || y != e.Y {
+				changed = true
+			}
+			e.X, e.Y = x, y
+		case "type", "key":
+			// What was typed is part of the task wherever the pointer happened
+			// to be, so it is kept and pulled inside the picture rather than
+			// dropped: a step that loses its text is worse than one that is a
+			// few pixels off.
+			x, y := e.X-ox, e.Y-oy
+			if keep {
+				x = clampInt(x, 0, w-1)
+				y = clampInt(y, 0, h-1)
+			}
+			if x != e.X || y != e.Y {
+				changed = true
+			}
+			e.X, e.Y = x, y
+		}
+		if len(e.Rect) == 4 && (ox != 0 || oy != 0) {
+			e.Rect = []int{e.Rect[0] - ox, e.Rect[1] - oy, e.Rect[2], e.Rect[3]}
+			changed = true
+		}
+		if len(e.Field) == 4 && (ox != 0 || oy != 0) {
+			e.Field = []int{e.Field[0] - ox, e.Field[1] - oy, e.Field[2], e.Field[3]}
+			changed = true
+		}
+		out = append(out, e)
+	}
+	return out, changed
+}
+
+func clampInt(v, lo, hi int) int {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+// ffmpegTool finds the ffmpeg a build would use: beside the executable first,
+// so a shipped copy is always preferred over whatever happens to be installed.
+func ffmpegTool() (string, error) {
+	if exe, err := os.Executable(); err == nil {
+		for _, name := range []string{"ffmpeg.exe", "ffmpeg"} {
+			p := filepath.Join(filepath.Dir(exe), name)
+			if _, err := os.Stat(p); err == nil {
+				return p, nil
+			}
+		}
+	}
+	for _, name := range []string{"ffmpeg", "ffmpeg.exe"} {
+		if p, err := exec.LookPath(name); err == nil {
+			return p, nil
+		}
+	}
+	return "", errors.New("ffmpeg not found: put ffmpeg.exe next to onceover.exe or on PATH")
+}
+
+func lastLine(b []byte) string {
+	s := string(b)
+	for len(s) > 0 && (s[len(s)-1] == '\n' || s[len(s)-1] == '\r') {
+		s = s[:len(s)-1]
+	}
+	if i := len(s) - 1; i >= 0 {
+		for j := i; j >= 0; j-- {
+			if s[j] == '\n' {
+				return s[j+1:]
+			}
+		}
+	}
+	return s
+}

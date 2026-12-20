@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -136,8 +137,16 @@ func (e *engine) routes(mux *http.ServeMux) {
 		name := "take-" + time.Now().UTC().Format("20060102-150405")
 		e.mu.Unlock()
 
-		s, err := session.Start(filepath.Join(e.root, name), name, 24)
+		// Out of the way before the first frame is taken. While a task is being
+		// recorded this window is not part of the task: sitting on top of it
+		// makes the clip look like a recording of two programs fighting, and it
+		// hides the thing the guide is meant to teach.
+		appGetOutOfTheWay()
+		time.Sleep(250 * time.Millisecond)
+
+		s, err := session.Start(filepath.Join(e.root, name), name, 24, e.stopFromKey)
 		if err != nil {
+			appComeBack()
 			e.fail(w, err)
 			return
 		}
@@ -155,25 +164,19 @@ func (e *engine) routes(mux *http.ServeMux) {
 			http.Error(w, "POST only", http.StatusMethodNotAllowed)
 			return
 		}
-		e.mu.Lock()
-		s := e.sess
-		name := e.recName
-		e.stage = "finishing the recording"
-		e.mu.Unlock()
-		if s == nil {
+		name, err := e.stopRecording()
+		if errors.Is(err, errNotRecording) {
 			http.Error(w, "not recording", http.StatusConflict)
 			return
 		}
-		take, err := s.Stop()
-		e.mu.Lock()
-		e.sess = nil
-		e.stage = "idle"
-		e.mu.Unlock()
 		if err != nil {
 			e.fail(w, err)
 			return
 		}
-		writeJSON(w, map[string]any{"take": name, "seconds": float64(take.DurationM) / 1000})
+		// The build is already running by the time this answers, so the window
+		// has one thing to wait for whether the recording was stopped by this
+		// click or by the stop key.
+		writeJSON(w, map[string]any{"take": name, "building": true})
 	})
 
 	mux.HandleFunc("/api/build", func(w http.ResponseWriter, r *http.Request) {
@@ -189,62 +192,10 @@ func (e *engine) routes(mux *http.ServeMux) {
 			http.Error(w, "take is required", http.StatusBadRequest)
 			return
 		}
-		e.mu.Lock()
-		if e.building {
-			e.mu.Unlock()
+		if !e.startBuild(name) {
 			http.Error(w, "already building", http.StatusConflict)
 			return
 		}
-		e.building, e.stage, e.lastErr, e.done, e.total = true, "starting", "", 0, 0
-		e.mu.Unlock()
-
-		go func() {
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			finished := make(chan error, 1)
-			go func() {
-				// No title is passed: the build names the guide after the
-				// window the task was recorded in, which is what a person
-				// would call it.
-				_, err := buildTake(filepath.Join(e.root, name), buildOptions{
-					Quiet: true, Ctx: ctx,
-					Progress: func(stage string, done, total int) {
-						e.mu.Lock()
-						e.stage, e.done, e.total = stage, done, total
-						e.mu.Unlock()
-						if total > 0 {
-							fmt.Printf("build %s: %d of %d\n", stage, done, total)
-						} else {
-							fmt.Println("build " + stage)
-						}
-					},
-				})
-				finished <- err
-			}()
-
-			select {
-			case err := <-finished:
-				e.mu.Lock()
-				e.building = false
-				if err != nil {
-					e.lastErr = err.Error()
-					e.stage = "failed"
-				} else {
-					e.stage = "done"
-				}
-				e.mu.Unlock()
-			case <-time.After(10 * time.Minute):
-				cancel()
-				// A build that never finishes is worse than one that fails: the
-				// person watching cannot tell whether to wait.
-				e.mu.Lock()
-				e.building = false
-				e.lastErr = fmt.Sprintf("build did not finish within 10 minutes, last stage: %s", e.stage)
-				e.stage = "timed out"
-				e.mu.Unlock()
-				fmt.Println("build timed out at stage: " + e.stage)
-			}
-		}()
 		writeJSON(w, map[string]any{"building": true, "take": name})
 	})
 
@@ -261,6 +212,108 @@ func (e *engine) routes(mux *http.ServeMux) {
 			"demo":  fileExists(filepath.Join(dir, "demo.html")),
 		})
 	})
+}
+
+var errNotRecording = errors.New("not recording")
+
+// stopRecording ends the take in progress and starts its build. It is the one
+// path a recording ends by, whether the person clicked Stop in the window or
+// pressed the stop key with the window out of the way.
+func (e *engine) stopRecording() (string, error) {
+	e.mu.Lock()
+	s := e.sess
+	name := e.recName
+	if s == nil {
+		e.mu.Unlock()
+		return "", errNotRecording
+	}
+	e.sess = nil
+	e.stage = "finishing the recording"
+	e.mu.Unlock()
+
+	// The capture ends inside Stop, and the window comes back after it: the
+	// restore must not be in the last frames of the take, and the cut to the
+	// window the task happened in needs that window still on screen.
+	_, err := s.Stop()
+	appComeBack()
+	if err != nil {
+		e.mu.Lock()
+		e.lastErr, e.stage = err.Error(), "idle"
+		e.mu.Unlock()
+		return name, err
+	}
+	e.startBuild(name)
+	return name, nil
+}
+
+// stopFromKey is what the stop key runs. It is called from the recorder's own
+// goroutine, so it must not wait for the hook thread.
+func (e *engine) stopFromKey() {
+	fmt.Println("stop key: pressed, ending the recording")
+	if _, err := e.stopRecording(); err != nil {
+		fmt.Printf("stop key: %v\n", err)
+	}
+}
+
+// startBuild runs the pipeline for one take in the background and reports the
+// stage it is in. It returns false when a build is already running, so a caller
+// cannot start two over the same take.
+func (e *engine) startBuild(name string) bool {
+	e.mu.Lock()
+	if e.building {
+		e.mu.Unlock()
+		return false
+	}
+	e.building, e.stage, e.lastErr, e.done, e.total = true, "starting", "", 0, 0
+	e.mu.Unlock()
+
+	go func() {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		finished := make(chan error, 1)
+		go func() {
+			// No title is passed: the build names the guide after the window
+			// the task was recorded in, which is what a person would call it.
+			_, err := buildTake(filepath.Join(e.root, name), buildOptions{
+				Quiet: true, Ctx: ctx,
+				Progress: func(stage string, done, total int) {
+					e.mu.Lock()
+					e.stage, e.done, e.total = stage, done, total
+					e.mu.Unlock()
+					if total > 0 {
+						fmt.Printf("build %s: %d of %d\n", stage, done, total)
+					} else {
+						fmt.Println("build " + stage)
+					}
+				},
+			})
+			finished <- err
+		}()
+
+		select {
+		case err := <-finished:
+			e.mu.Lock()
+			e.building = false
+			if err != nil {
+				e.lastErr = err.Error()
+				e.stage = "failed"
+			} else {
+				e.stage = "done"
+			}
+			e.mu.Unlock()
+		case <-time.After(10 * time.Minute):
+			cancel()
+			// A build that never finishes is worse than one that fails: the
+			// person watching cannot tell whether to wait.
+			e.mu.Lock()
+			e.building = false
+			e.lastErr = fmt.Sprintf("build did not finish within 10 minutes, last stage: %s", e.stage)
+			e.stage = "timed out"
+			e.mu.Unlock()
+			fmt.Println("build timed out at stage: " + e.stage)
+		}
+	}()
+	return true
 }
 
 // authed is the one gate every engine route goes through.

@@ -462,15 +462,16 @@ func proveFlow(url, dir, uiDir string) (string, error) {
 	}
 	time.Sleep(600 * time.Millisecond)
 
-	stoppedBy, err := press("stop the recording", func(s status) bool { return !s.Recording && s.Take != "" }, 15*time.Second)
-	if err != nil {
-		dumpEngineLog(base, tok)
-		return startedBy, err
-	}
-	fmt.Printf("prove: recording stopped by %s, the window is building\n", stoppedBy)
+	// The window is out of the way while a task is recorded, so the recording is
+	// ended the way a person ends it: with the stop key, through the same input
+	// path a hand uses. Clicking this app's own Stop button would also be a click
+	// in the picture, and the picture is meant to be the task.
+	fmt.Printf("prove: the app's window is minimised: %v\n", window.Iconic())
+	fmt.Printf("prove: stopping with %s, the way a person does while the window is out of the way\n", events.StopKeyHint)
+	events.PressStopKey()
 
-	// The window starts the build itself, from its own click handler. Watch the
-	// engine it owns, and report the stage it is in rather than a spinner.
+	// The engine builds as soon as the recording ends, whichever way it ended.
+	// Watch it and report the stage it is in rather than a spinner.
 	lastStage := ""
 	buildDeadline := time.Now().Add(300 * time.Second)
 	for {
@@ -486,19 +487,16 @@ func proveFlow(url, dir, uiDir string) (string, error) {
 			}
 			lastStage = s.Stage
 		}
-		if !s.Building {
-			if s.Error != "" {
-				return startedBy, fmt.Errorf("the build failed: %s", s.Error)
-			}
+		if s.Error != "" {
+			return startedBy, fmt.Errorf("the build failed: %s", s.Error)
+		}
+		if !s.Building && s.Stage == "done" {
 			break
 		}
 		if time.Now().After(buildDeadline) {
-			return startedBy, fmt.Errorf("the build did not finish in 300s, last stage: %s", s.Stage)
+			return startedBy, fmt.Errorf("no build finished in 300s, last stage: %s (still recording: %v)", s.Stage, s.Recording)
 		}
 		time.Sleep(500 * time.Millisecond)
-	}
-	if lastStage != "done" {
-		return startedBy, fmt.Errorf("the build stopped at stage %q without an error", lastStage)
 	}
 
 	take := ""
@@ -507,6 +505,18 @@ func proveFlow(url, dir, uiDir string) (string, error) {
 	}
 	if take == "" {
 		return startedBy, errors.New("the build finished but the engine does not know the take's name")
+	}
+	// What the take is of. A take of the whole desktop with a small window in it
+	// is a screen recording; a take of the window the task happened in is a
+	// guide. This says which one came out.
+	if b, err := os.ReadFile(filepath.Join(dir, take, "take.json")); err == nil {
+		var t struct {
+			Width  int `json:"width"`
+			Height int `json:"height"`
+		}
+		if json.Unmarshal(b, &t) == nil {
+			fmt.Printf("prove: the take is %dx%d (the window the task happened in)\n", t.Width, t.Height)
+		}
 	}
 	out := filepath.Join(dir, take, "out")
 	clip := fileSize(filepath.Join(out, "clip.mp4"))
@@ -521,18 +531,31 @@ func proveFlow(url, dir, uiDir string) (string, error) {
 	if demo < 2000 {
 		return startedBy, fmt.Errorf("the walkthrough is only %d bytes", demo)
 	}
-	steps := 0
+	// What the steps say, in the log, because a guide whose steps are named is
+	// the whole point and a count cannot tell the difference.
+	var titles []string
 	if b, err := os.ReadFile(filepath.Join(out, "steps.json")); err == nil {
-		var list []any
+		var list []struct {
+			N     int    `json:"n"`
+			Title string `json:"title"`
+		}
 		if json.Unmarshal(b, &list) == nil {
-			steps = len(list)
+			for _, st := range list {
+				fmt.Printf("prove: step %d: %s\n", st.N, st.Title)
+				titles = append(titles, st.Title)
+			}
 		}
 	}
-	if steps == 0 {
+	if len(titles) == 0 {
 		return startedBy, errors.New("the guide has no steps")
 	}
+	for _, t := range titles {
+		if t == "Click here" || t == "Click on the screen" {
+			return startedBy, fmt.Errorf("a step says %q: nothing named it and nothing described it", t)
+		}
+	}
 	fmt.Printf("prove: take %s: clip %d bytes, guide %d bytes (%d steps), walkthrough %d bytes\n",
-		take, clip, guide, steps, demo)
+		take, clip, guide, len(titles), demo)
 	return startedBy, nil
 }
 
@@ -713,15 +736,25 @@ func doRealTask() error {
 	}
 	// Its window has to exist before anything can be clicked in it.
 	var x, y, w, h int
+	var hwnd uintptr
 	var ok bool
 	for i := 0; i < 40; i++ {
 		time.Sleep(250 * time.Millisecond)
-		if _, x, y, w, h, ok = window.FindWindow("Notepad", "notepad"); ok {
+		if hwnd, x, y, w, h, ok = window.FindWindow("Notepad", "notepad"); ok {
 			break
 		}
 	}
 	if !ok {
 		return errors.New("Notepad never opened a window")
+	}
+	// Somewhere a person would put it, and somewhere the take can be cut to: a
+	// window the shell dropped wherever it liked is not a demo anyone can
+	// watch, and it makes the frame the crop produces unpredictable.
+	if window.MoveWindow(hwnd, 40, 40, 700, 500) {
+		time.Sleep(300 * time.Millisecond)
+		if r, ok := window.RectOf(hwnd); ok {
+			x, y, w, h = r[0], r[1], r[2], r[3]
+		}
 	}
 	fmt.Printf("prove: Notepad at %d,%d %dx%d\n", x, y, w, h)
 

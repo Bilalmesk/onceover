@@ -139,6 +139,26 @@
     }
   }
 
+  // The engine builds as soon as a recording ends, whoever ended it. The window
+  // waits for that build the same way whether the Stop button stopped it or the
+  // stop key did while the window was out of the way: there is one build and one
+  // place that starts it, so the two cannot disagree.
+  async function waitForBuild() {
+    setText('takeMeta', 'building the clip, the guide and the walkthrough');
+    for (let i = 0; i < 240; i++) {
+      await new Promise((r) => setTimeout(r, 1000));
+      let st;
+      try {
+        st = await call('/api/status');
+      } catch (e) {
+        continue;
+      }
+      if (st.building) continue;
+      if (st.error) { setText('takeMeta', st.error); return; }
+      if (st.stage === 'done') { await refresh(); return; }
+    }
+  }
+
   async function pollWhileRecording() {
     try {
       const s = await call('/api/status');
@@ -149,10 +169,20 @@
       setRecording(false);
       clearInterval(timer);
       timer = null;
+      // Stopped from somewhere other than this button: the stop key, because
+      // the window is out of the way while a task is recorded.
+      await waitForBuild();
     } catch (e) {
       console.warn(e.message);
     }
   }
+
+  // A minimised window's timers are slowed to a crawl by the browser engine, so
+  // the moment it is back is the moment to ask what happened, rather than wait
+  // for the next tick of a timer that may be a minute away.
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden && timer) pollWhileRecording();
+  });
 
   // Tell the app where the Record button is, in the page's own pixels. A
   // person's click lands on the glass at a screen coordinate, so the app needs
@@ -193,22 +223,11 @@
         const s = await call('/api/status');
         if (s.recording) {
           setText('takeMeta', 'finishing the recording');
-          const stopped = await call('/api/session/stop', 'POST');
+          await call('/api/session/stop', 'POST');
           setRecording(false);
           clearInterval(timer);
           timer = null;
-          setText('takeMeta', 'building the clip, the guide and the walkthrough');
-          await call('/api/build?take=' + encodeURIComponent(stopped.take), 'POST');
-          // Building runs in the engine; wait for it to say it is done.
-          for (let i = 0; i < 240; i++) {
-            await new Promise((r) => setTimeout(r, 1000));
-            const st = await call('/api/status');
-            if (!st.building) {
-              if (st.error) { setText('takeMeta', st.error); break; }
-              await refresh();
-              break;
-            }
-          }
+          await waitForBuild();
           return;
         }
         await call('/api/session/start', 'POST');

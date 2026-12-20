@@ -20,7 +20,7 @@ Everything runs on the machine. No account, no upload, no model, no key.
 | Camera path (zoom, glide, clamp) | **proven** | `internal/camera` tests + frames inspected |
 | Clip render (card, shadow, pointer, pulse) | **proven** | `out/clip.mp4`, frames checked by eye |
 | Idle compression | **proven** | `internal/timeline` tests, 26 s -> 15.7 s on the demo |
-| Guide (crop, outline, OCR label, blur) | **proven** | `out/guide.html`, screenshots checked |
+| Guide (crop, outline, label, blur) | **proven** | `out/guide.html`, screenshots checked |
 | Walkthrough | **proven** | `out/demo.html` |
 | Redaction of typed fields | **proven** | step 3 of the demo guide is blurred |
 | Typed text from keystrokes on Windows | **unproven** | the hook fires; `ToUnicode` decoded no character on a hosted runner (run 50533807586) |
@@ -34,6 +34,11 @@ Everything runs on the machine. No account, no upload, no model, no key.
 | A take recorded from the installed app's Record button | **proven** | run 50602404923: a real click on the glass started it, and the take came out with clip 673848 bytes, guide 558126 bytes (three steps) and walkthrough 560269 bytes |
 | WebView2's DevTools console as a diagnostic | **unproven** | `GetDevToolsProtocolEventReceiver` for `Log.entryAdded` fails with `0x802a000c`, so the console capture subscribes to nothing. Kept because it costs nothing; it is not evidence |
 | The page, in a real browser, on every push | **proven** | `scripts/pagecheck.mjs` in the linux job: the page loads, runs and reports where its Record button is |
+| Step labels from the control's own name, not from pixels | **proven** | the take's guide reads `Click "Text Editor"`, `Click "Edit"`, `Click "Search with Bing... Ctrl+E"` - names the application reported in its accessibility tree, with no optical reader involved |
+| A take cut to the window the task happened in | **proven locally, not yet on Windows** | `internal/capture` tests: a 1024x768 capture cut to a 700x500 window, the frames re-cut, the events moved into the new origin, and a guide built from the result (`out/guide/step-02.png` is the window, not the desktop) |
+| Clicks in the app's own window are not steps | **proven locally, not yet on Windows** | `internal/capture` tests: a click marked `drop` never becomes a step, so stopping a recording cannot appear in it |
+| The app out of the way while recording | **unproven** | the window minimises before the first frame and returns when the take ends; no run has shown it yet |
+| Stopping with a key instead of a click | **unproven** | `Ctrl+Alt+S`, read from the same keyboard hook; no run has shown it yet |
 
 The Windows job in `.github/workflows/ci.yml` builds, vets, tests, records a real
 1024x768 desktop, opens the window, installs the app, records and builds a take,
@@ -61,15 +66,20 @@ bash demo/run-demo.sh /tmp/onetake/take1          # records the demo take
 ./bin/onceover build --dir /tmp/onetake/take1 --title "How to create an invoice in Ledgerly" --app Ledgerly
 ```
 
-Needs `ffmpeg`, `tesseract`, `Xvfb`, `xdotool` and Chrome for the demo capture.
-The OCR pass is optional (`--no-ocr`): without it the guide says "Click here"
-instead of the control's own label.
+Needs `ffmpeg`, `Xvfb`, `xdotool` and Chrome for the demo capture. Tesseract is
+optional and not needed by the app: step labels come from the control's own name
+in the accessibility tree first, the optical reader second, and with neither the
+step says what was done - `Click in Notepad` - rather than `Click here`.
 
 ## Known imperfections in the current output
 
 - One label in the demo guide reads "Total" where the click was on the VAT
-  toggle; the switch has no text of its own and the nearest text won the vote.
-- Labels are read from pixels, so an all-caps label can come back lower case.
+  toggle; that take was made before labels came from the accessibility tree, and
+  the switch has no name of its own.
+- When the tree has no name for a control and the optical reader has no text
+  either, a step describes what was done instead of naming it. That is the
+  floor, not the goal: UI Automation, which names more controls than the older
+  tree does, is not wired up yet.
 - The source is 1600x900, so a 2.3x zoom is an upscale and looks soft. Capturing
   at 1920x1080 or higher fixes it.
 - The clip is silent. No narration, no music.
@@ -125,6 +135,22 @@ next reader does not repeat them:
   so the console capture subscribes to nothing and an empty console proves
   nothing. It is kept because it costs nothing and may be fixed later; it is not
   evidence.
+
+## What a recording looks like now
+
+Recording is one click and then nothing to look at, on purpose:
+
+1. Click **Record**. The window minimises before the first frame is taken, so it
+   is not on top of the thing being taught and it is not in the picture.
+2. Do the task in the application you are teaching.
+3. Press **Ctrl+Alt+S**. The take ends, the window comes back, and the build
+   starts by itself.
+
+The capture is of the whole desktop, because the window a person works in is not
+known until they start working in it. When the take ends it is: the window that
+was clicked in most is found, the frames are cut to it, and every event moves
+into its origin. A click that is not in that window - on this app, on the
+taskbar, on anything else - is not part of the task and does not become a step.
 
 ## A build says where it is
 

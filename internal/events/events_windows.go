@@ -35,6 +35,7 @@ var (
 	procGetWindowText     = user32.NewProc("GetWindowTextW")
 	procToUnicode         = user32.NewProc("ToUnicode")
 	procGetKeyState       = user32.NewProc("GetKeyState")
+	procGetAsyncKeyState  = user32.NewProc("GetAsyncKeyState")
 	procGetCursorPos      = user32.NewProc("GetCursorPos")
 	procSetCursorPos      = user32.NewProc("SetCursorPos")
 	procMouseEvent        = user32.NewProc("mouse_event")
@@ -63,6 +64,9 @@ const (
 	keyEventKeyUp      = 0x0002
 	vkShift            = 0x10
 	typingIdleFlushMs  = 1200
+	vkControl          = 0x11
+	vkMenu             = 0x12
+	vkS                = 0x53
 	moveThrottleMs     = 16
 	foregroundPollMs   = 400
 )
@@ -113,6 +117,12 @@ type Recorder struct {
 	stopOnce  sync.Once
 	done      chan struct{}
 	names     chan nameQuery
+
+	// The stop key ends a recording from anywhere, because the app's own
+	// window is out of the way while a task is being recorded: a person
+	// cannot click Stop in a window that is not on screen.
+	stopKey func()
+	stopAsk chan struct{}
 }
 
 // nameQuery is a click waiting for the accessibility tree to say what was hit.
@@ -131,9 +141,11 @@ var (
 // Start installs the hooks. The caller gets a recorder that is already
 // collecting; Stop must be called to unhook and read the events.
 func Start(originX, originY int) (*Recorder, error) {
-	r := &Recorder{originX: originX, originY: originY, done: make(chan struct{}), names: make(chan nameQuery, 64)}
+	r := &Recorder{originX: originX, originY: originY, done: make(chan struct{}),
+		names: make(chan nameQuery, 64), stopAsk: make(chan struct{}, 1)}
 	ready := make(chan error, 1)
 	go r.nameWorker()
+	go r.stopWatcher()
 
 	activeMu.Lock()
 	active = r
@@ -237,7 +249,8 @@ func (r *Recorder) pollForeground() {
 			return
 		case <-t.C:
 			h, _, _ := procGetForeground.Call()
-			if h == 0 {
+			if h == 0 || window.IsOurWindow(h) {
+				// This app's own window is never the window a task happened in.
 				continue
 			}
 			var buf [512]uint16
@@ -333,6 +346,13 @@ func keyProc(nCode int32, wParam uintptr, lParam uintptr) uintptr {
 			atomic.AddInt64(&r.keysSeen, 1)
 			kb := (*kbllHook)(unsafe.Pointer(lParam))
 			now := model.Now()
+			if kb.VkCode == vkS && held(vkControl) && held(vkMenu) {
+				// The stop key is the operator's, not the task's: it ends the
+				// recording and is not written into it as typing or a step.
+				r.signalStop()
+				ret, _, _ := procCallNextHook.Call(0, uintptr(nCode), wParam, lParam)
+				return ret
+			}
 			if ch, ok := charFor(kb.VkCode, kb.ScanCode); ok && ch >= 32 {
 				r.mu.Lock()
 				if len(r.typing) == 0 {
@@ -343,6 +363,8 @@ func keyProc(nCode int32, wParam uintptr, lParam uintptr) uintptr {
 				r.typing = append(r.typing, ch)
 				r.typeAt = now
 				r.mu.Unlock()
+			} else if isModifier(kb.VkCode) {
+				// A modifier on its own is not a step in a task.
 			} else {
 				name := keyName(kb.VkCode)
 				if name == "" {
@@ -365,6 +387,65 @@ func keyProc(nCode int32, wParam uintptr, lParam uintptr) uintptr {
 	return ret
 }
 
+// held reports whether a key is down right now, which is how a combination is
+// recognised from a hook that is told about one key at a time.
+func held(vk uint32) bool {
+	// GetAsyncKeyState, not GetKeyState: a hook thread is not the thread that
+	// receives the keys, so its own key state can be stale.
+	st, _, _ := procGetAsyncKeyState.Call(uintptr(vk))
+	return int16(st) < 0
+}
+
+// SetStopKey names what to do when the person presses the stop combination.
+// It is called from the recording, so the app can end a take without being on
+// screen.
+func (r *Recorder) SetStopKey(fn func()) {
+	r.mu.Lock()
+	r.stopKey = fn
+	r.mu.Unlock()
+}
+
+func (r *Recorder) signalStop() {
+	select {
+	case r.stopAsk <- struct{}{}:
+	default: // already asked for; one stop per press is enough
+	}
+}
+
+// stopWatcher runs the stop action off the hook thread, which must return in
+// milliseconds and must never wait for a recording to finish.
+func (r *Recorder) stopWatcher() {
+	for {
+		select {
+		case <-r.done:
+			return
+		case <-r.stopAsk:
+			r.mu.Lock()
+			fn := r.stopKey
+			r.mu.Unlock()
+			if fn != nil {
+				fn()
+			}
+		}
+	}
+}
+
+// StopKeyHint is what the app tells the person to press, and what the prove
+// flow presses. One string, so the two cannot drift apart.
+const StopKeyHint = "Ctrl+Alt+S"
+
+// PressStopKey sends the stop combination through the same input path a person
+// uses, so a test proves the key rather than a shortcut around it.
+func PressStopKey() {
+	procKeybdEvent.Call(vkControl, 0, 0, 0)
+	procKeybdEvent.Call(vkMenu, 0, 0, 0)
+	procKeybdEvent.Call(vkS, 0, 0, 0)
+	time.Sleep(30 * time.Millisecond)
+	procKeybdEvent.Call(vkS, 0, keyEventKeyUp, 0)
+	procKeybdEvent.Call(vkMenu, 0, keyEventKeyUp, 0)
+	procKeybdEvent.Call(vkControl, 0, keyEventKeyUp, 0)
+}
+
 func cursor() (int, int) {
 	var p point
 	procGetCursorPos.Call(uintptr(unsafe.Pointer(&p)))
@@ -385,6 +466,14 @@ func charFor(vk, scan uint32) (rune, bool) {
 		return rune(buf[0]), true
 	}
 	return 0, false
+}
+
+func isModifier(vk uint32) bool {
+	switch vk {
+	case vkControl, vkMenu, 0x10 /* shift */, 0x5B /* lwin */, 0x5C /* rwin */ :
+		return true
+	}
+	return false
 }
 
 func keyName(vk uint32) string {
@@ -564,18 +653,26 @@ func (r *Recorder) nameWorker() {
 		case <-r.done:
 			return
 		case q := <-r.names:
+			// A click in this app's own window is the operator stopping the
+			// recording, not part of the task. It is marked here, where the
+			// window under the point is the real one, and dropped when the take
+			// is cut.
+			ours := window.IsOurWindowAt(q.x, q.y)
 			name, rect, ok := window.ControlAt(q.x, q.y)
-			if !ok {
-				continue
-			}
 			r.mu.Lock()
 			for i := len(r.ev) - 1; i >= 0; i-- {
 				if r.ev[i].T == q.t && r.ev[i].Type == "click" {
-					if name != "" {
-						r.ev[i].Name = name
+					if ours {
+						r.ev[i].Drop = true
+						break
 					}
-					if rect != [4]int{} {
-						r.ev[i].Rect = []int{rect[0] - r.originX, rect[1] - r.originY, rect[2], rect[3]}
+					if ok {
+						if name != "" {
+							r.ev[i].Name = name
+						}
+						if rect != [4]int{} {
+							r.ev[i].Rect = []int{rect[0] - r.originX, rect[1] - r.originY, rect[2], rect[3]}
+						}
 					}
 					break
 				}

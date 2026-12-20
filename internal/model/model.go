@@ -31,6 +31,11 @@ type Event struct {
 	// was clicked, and Rect is where it said it was. The guide labels a step
 	// with the control's own name rather than reading pixels, so a guide does
 	// not depend on an optical reader being installed.
+	// Drop marks an event that is not part of the task - a click in the
+	// recorder's own window, which is the operator stopping the take rather
+	// than a step in it. It is decided when the click happens, where the window
+	// under the point is the real one, and applied when the take is cut.
+	Drop bool   `json:"drop,omitempty"`
 	Name string `json:"name,omitempty"`
 	Rect []int  `json:"rect,omitempty"` // x,y,w,h of the control, source pixels
 }

@@ -53,6 +53,7 @@ var (
 	procSetProcessDPIAware = user32.NewProc("SetProcessDPIAware")
 	procAdjustWindow       = user32.NewProc("AdjustWindowRect")
 	procGetWindowRect      = user32.NewProc("GetWindowRect")
+	procIsIconic           = user32.NewProc("IsIconic")
 	procFindWindowEx       = user32.NewProc("FindWindowExW")
 	procSetFocus           = user32.NewProc("SetFocus")
 	procGetFocus           = user32.NewProc("GetFocus")
@@ -1177,6 +1178,69 @@ func FocusPageNow() FocusResult {
 	return fr
 }
 
+// IsOurWindowAt says whether the point on screen belongs to this app, asked
+// where the answer is a fact rather than a guess.
+func IsOurWindowAt(x, y int) bool {
+	packed := uintptr(uint64(uint32(x)) | uint64(uint32(y))<<32)
+	h, _, _ := procWindowFromPoint.Call(packed)
+	return h != 0 && IsOurWindow(h)
+}
+
+// GetOutOfTheWay minimises the app's own window. While a task is being
+// recorded, this window is not part of the task: it must not sit on top of the
+// thing being taught, and it must not be in the picture.
+func GetOutOfTheWay() {
+	if hwnd == 0 {
+		return
+	}
+	procShowWindow.Call(hwnd, 6 /* SW_MINIMIZE */)
+}
+
+// ComeBack brings the app's window back after a recording, in front.
+func ComeBack() {
+	if hwnd == 0 {
+		return
+	}
+	procShowWindow.Call(hwnd, 9 /* SW_RESTORE */)
+	procBringToTop.Call(hwnd)
+	procSetForeground.Call(hwnd)
+}
+
+// Iconic reports whether the app's window is minimised, which is where it
+// belongs while a task is being recorded.
+func Iconic() bool {
+	if hwnd == 0 {
+		return false
+	}
+	r, _, _ := procIsIconic.Call(hwnd)
+	return r != 0
+}
+
+// Title is the app window's own title, so a recording can tell the difference
+// between the app that was doing the task and this one.
+func Title() string {
+	if hwnd == 0 {
+		return ""
+	}
+	return titleOf(hwnd)
+}
+
+// RectOf is a window's rectangle on screen.
+func RectOf(h uintptr) ([4]int, bool) {
+	var wr struct{ Left, Top, Right, Bottom int32 }
+	if h == 0 {
+		return [4]int{}, false
+	}
+	if r, _, _ := procGetWindowRect.Call(h, uintptr(unsafe.Pointer(&wr))); r == 0 {
+		return [4]int{}, false
+	}
+	w, hh := int(wr.Right-wr.Left), int(wr.Bottom-wr.Top)
+	if w <= 0 || hh <= 0 {
+		return [4]int{}, false
+	}
+	return [4]int{int(wr.Left), int(wr.Top), w, hh}, true
+}
+
 // IsOurWindow says whether a handle belongs to the frame, which is the only
 // question that matters when a click lands somewhere unexpected. WebView2's
 // windows are grandchildren of the frame, not children, so the parent chain is
@@ -1238,6 +1302,18 @@ func TopWindows(filter string) []string {
 	})
 	procEnumWindows.Call(cb, 0)
 	return out
+}
+
+// MoveWindow places a window that is not ours, which is how a recorded task is
+// set up somewhere it can be seen: a window the shell dropped wherever it liked
+// is a task nobody can watch, and it makes the frame a take is cut to
+// unpredictable.
+func MoveWindow(h uintptr, x, y, w, hh int) bool {
+	if h == 0 {
+		return false
+	}
+	r, _, _ := procSetWindowPos.Call(h, 0, uintptr(x), uintptr(y), uintptr(w), uintptr(hh), 0x0004) // SWP_NOZORDER
+	return r != 0
 }
 
 // MoveTo puts the window at a place on the screen, so a corner can be chosen
