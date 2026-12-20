@@ -28,23 +28,31 @@ var (
 	kernel32 = syscall.NewLazyDLL("kernel32.dll")
 	ole32    = syscall.NewLazyDLL("ole32.dll")
 
-	procRegisterClassEx = user32.NewProc("RegisterClassExW")
-	procCreateWindowEx  = user32.NewProc("CreateWindowExW")
-	procDefWindowProc   = user32.NewProc("DefWindowProcW")
-	procShowWindow      = user32.NewProc("ShowWindow")
-	procUpdateWindow    = user32.NewProc("UpdateWindow")
-	procGetMessage      = user32.NewProc("GetMessageW")
-	procTranslateMsg    = user32.NewProc("TranslateMessage")
-	procDispatchMsg     = user32.NewProc("DispatchMessageW")
-	procPostQuitMessage = user32.NewProc("PostQuitMessage")
-	procDestroyWindow   = user32.NewProc("DestroyWindow")
-	procLoadCursor      = user32.NewProc("LoadCursorW")
-	procLoadIcon        = user32.NewProc("LoadIconW")
-	procSetWindowText   = user32.NewProc("SetWindowTextW")
-	procGetClientRect   = user32.NewProc("GetClientRect")
-	procClientToScreen  = user32.NewProc("ClientToScreen")
-	procGetDpiForWindow = user32.NewProc("GetDpiForWindow")
-	procAdjustWindow    = user32.NewProc("AdjustWindowRect")
+	procRegisterClassEx    = user32.NewProc("RegisterClassExW")
+	procCreateWindowEx     = user32.NewProc("CreateWindowExW")
+	procDefWindowProc      = user32.NewProc("DefWindowProcW")
+	procShowWindow         = user32.NewProc("ShowWindow")
+	procUpdateWindow       = user32.NewProc("UpdateWindow")
+	procGetMessage         = user32.NewProc("GetMessageW")
+	procTranslateMsg       = user32.NewProc("TranslateMessage")
+	procDispatchMsg        = user32.NewProc("DispatchMessageW")
+	procPostQuitMessage    = user32.NewProc("PostQuitMessage")
+	procDestroyWindow      = user32.NewProc("DestroyWindow")
+	procLoadCursor         = user32.NewProc("LoadCursorW")
+	procLoadIcon           = user32.NewProc("LoadIconW")
+	procSetWindowText      = user32.NewProc("SetWindowTextW")
+	procGetClientRect      = user32.NewProc("GetClientRect")
+	procClientToScreen     = user32.NewProc("ClientToScreen")
+	procGetDpiForWindow    = user32.NewProc("GetDpiForWindow")
+	procSetProcessDPIAware = user32.NewProc("SetProcessDPIAware")
+	procAdjustWindow       = user32.NewProc("AdjustWindowRect")
+	procGetWindowRect      = user32.NewProc("GetWindowRect")
+	procFindWindowEx       = user32.NewProc("FindWindowExW")
+	procSetFocus           = user32.NewProc("SetFocus")
+	procGetFocus           = user32.NewProc("GetFocus")
+	procSetForeground      = user32.NewProc("SetForegroundWindow")
+	procGetForeground      = user32.NewProc("GetForegroundWindow")
+	procBringToTop         = user32.NewProc("BringWindowToTop")
 
 	procCoInitializeEx = ole32.NewProc("CoInitializeEx")
 	procCoUninitialize = ole32.NewProc("CoUninitialize")
@@ -98,6 +106,8 @@ const (
 	wmAppMakeController = 0x8000 + 2
 	// A script to run in the page, on the thread that owns the page.
 	wmAppEval = 0x8000 + 3
+	// A piece of work to run on the thread that owns the window.
+	wmAppTask = 0x8000 + 4
 )
 
 // Options describe the window.
@@ -420,6 +430,9 @@ func wndProc(h uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 		return 0
 	case wmAppEval:
 		runEval()
+		return 0
+	case wmAppTask:
+		runUITask()
 		return 0
 	case 0x0005: // WM_SIZE
 		if controller != nil {
@@ -801,6 +814,117 @@ func utf16(s string) *uint16 {
 // ErrNoRuntime is what a machine without the WebView2 runtime reports.
 var ErrNoRuntime = errors.New("WebView2 runtime not installed")
 
+// Geometry is what a click needs to be placed correctly: the window's rectangle
+// and its client's, where the client starts on the screen, the DPI the window is
+// drawn at, and whether the point conversion agrees with the client rectangle.
+// All of it is reported so a miss names the number that was wrong.
+type Geometry struct {
+	Window  [4]int
+	Client  [4]int
+	OriginX int
+	OriginY int
+	DPI     int
+	Scale   float64
+}
+
+// PageRect reports the window, its client area, where the client starts on the
+// screen and the scale the page is drawn at.
+func PageRect() (Geometry, bool) {
+	var g Geometry
+	g.Scale = 1
+	if hwnd == 0 {
+		return g, false
+	}
+	var wr struct{ Left, Top, Right, Bottom int32 }
+	if r, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&wr))); r != 0 {
+		g.Window = [4]int{int(wr.Left), int(wr.Top), int(wr.Right - wr.Left), int(wr.Bottom - wr.Top)}
+	}
+	var cr struct{ Left, Top, Right, Bottom int32 }
+	if r, _, _ := procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&cr))); r != 0 {
+		g.Client = [4]int{int(cr.Left), int(cr.Top), int(cr.Right - cr.Left), int(cr.Bottom - cr.Top)}
+	}
+	var pt struct{ X, Y int32 }
+	if r, _, _ := procClientToScreen.Call(hwnd, uintptr(unsafe.Pointer(&pt))); r == 0 {
+		return g, false
+	}
+	g.OriginX, g.OriginY = int(pt.X), int(pt.Y)
+	if procGetDpiForWindow.Find() == nil {
+		if dpi, _, _ := procGetDpiForWindow.Call(hwnd); dpi > 0 {
+			g.DPI = int(dpi)
+			g.Scale = float64(dpi) / 96.0
+		}
+	}
+	return g, true
+}
+
+// FocusPage brings the window to the front and puts the keyboard focus on the
+// page inside it, and says whether either actually happened. A click delivered
+// to the wrong window looks exactly like a click that missed a button.
+//
+// It runs on the window's own thread: SetFocus only works for the thread that
+// owns the window, and GetFocus reports the calling thread's focus, so asking
+// from anywhere else would answer a different question.
+func FocusPage() (foreground, pageFocused bool) {
+	if hwnd == 0 {
+		return false, false
+	}
+	_ = OnUIThread(func() {
+		procBringToTop.Call(hwnd)
+		procSetForeground.Call(hwnd)
+		// The page lives in a child window WebView2 created; the first child
+		// of the frame is it.
+		child, _, _ := procFindWindowEx.Call(hwnd, 0, 0, 0)
+		if child != 0 {
+			procSetFocus.Call(child)
+		}
+		fg, _, _ := procGetForeground.Call()
+		f, _, _ := procGetFocus.Call()
+		foreground = fg == hwnd
+		pageFocused = f != 0 && f == child
+	}, 5*time.Second)
+	return
+}
+
+// uiTask is a function to run on the window's thread, where the window and the
+// WebView2 objects live.
+type uiTask struct {
+	fn   func()
+	done chan struct{}
+}
+
+var uiQueue = make(chan uiTask, 8)
+
+// OnUIThread runs fn on the thread that owns the window and waits for it.
+func OnUIThread(fn func(), timeout time.Duration) error {
+	t := uiTask{fn: fn, done: make(chan struct{})}
+	select {
+	case uiQueue <- t:
+	default:
+		return errors.New("the window is busy")
+	}
+	if hwnd == 0 {
+		return errors.New("no window")
+	}
+	if r, _, err := procPostMessage.Call(hwnd, wmAppTask, 0, 0); r == 0 {
+		return fmt.Errorf("could not ask the window to run a task: %v", err)
+	}
+	select {
+	case <-t.done:
+		return nil
+	case <-time.After(timeout):
+		return fmt.Errorf("the window did not run the task within %s", timeout)
+	}
+}
+
+func runUITask() {
+	select {
+	case t := <-uiQueue:
+		t.fn()
+		close(t.done)
+	default:
+	}
+}
+
 // ClientOrigin says where the window's client area starts on the screen, and
 // the scale its page's pixels are drawn at. A click from outside the page has
 // to be placed on the glass, and only the window knows where it is.
@@ -822,4 +946,12 @@ func ClientOrigin() (x, y int, scale float64, ok bool) {
 		}
 	}
 	return int(pt.X), int(pt.Y), scale, true
+}
+
+// MakeDPIAware tells Windows the process draws in real pixels. It is called
+// before the window exists, so the window, the page inside it and the capture
+// all use the same pixels from the start; becoming aware later moves every
+// coordinate the app has already computed.
+func MakeDPIAware() {
+	procSetProcessDPIAware.Call()
 }

@@ -40,6 +40,10 @@ func cmdUI(args []string) {
 	height := fs.Int("height", 860, "window height")
 	_ = fs.Parse(args)
 
+	// Real pixels before anything is measured, so the window, its page and the
+	// capture cannot disagree about where a point is.
+	window.MakeDPIAware()
+
 	url, srv, err := startEngine(*dir, *ui, "127.0.0.1:0")
 	if err != nil {
 		fatal("engine: " + err.Error())
@@ -188,24 +192,40 @@ func proveFlow(url, dir string) error {
 	}
 	fmt.Printf("prove: the page puts Record at %.0f,%.0f (%.0fx%.0f)\n", pos.X, pos.Y, pos.W, pos.H)
 
-	clickRecord := func() error {
+	clickRecord := func(what string) error {
 		// Ask again each time: the button widens when it says Stop 12s, and a
 		// click placed from the old rectangle would land beside it.
 		if p, err := rectFromPage(); err == nil {
 			pos = p
 		}
-		ox, oy, scale, ok := window.ClientOrigin()
+		// A click that goes to the wrong window looks exactly like a click that
+		// misses a button, so the window is brought forward and the focus put
+		// on the page first, and both are reported.
+		fg, pageFocus := window.FocusPage()
+		g, ok := window.PageRect()
 		if !ok {
 			return errors.New("the window cannot say where it is on screen")
 		}
-		x := ox + int((pos.X+pos.W/2)*scale)
-		y := oy + int((pos.Y+pos.H/2)*scale)
-		fmt.Printf("prove: clicking the window's Record button at %d,%d\n", x, y)
+		cssX := pos.X + pos.W/2
+		cssY := pos.Y + pos.H/2
+		x := g.OriginX + int(cssX*g.Scale)
+		y := g.OriginY + int(cssY*g.Scale)
+		fmt.Printf("prove: window %v, client %v, client origin %d,%d, dpi %d, scale %.2f\n",
+			g.Window, g.Client, g.OriginX, g.OriginY, g.DPI, g.Scale)
+		fmt.Printf("prove: foreground=%v pageFocused=%v\n", fg, pageFocus)
+		fmt.Printf("prove: the button's centre is %.1f,%.1f in the page, which is %d,%d on screen\n", cssX, cssY, x, y)
+		inside := x >= g.OriginX && y >= g.OriginY && x < g.OriginX+g.Client[2] && y < g.OriginY+g.Client[3]
+		fmt.Printf("prove: that point is inside the client area: %v\n", inside)
+		fmt.Printf("prove: before the click, the page has %s there, hasFocus=%s\n",
+			pageElementAt(cssX, cssY), pageHasFocus())
 		events.SyntheticClick(x, y)
+		time.Sleep(400 * time.Millisecond)
+		fmt.Printf("prove: after the click, the page has %s there, hasFocus=%s\n",
+			pageElementAt(cssX, cssY), pageHasFocus())
 		return nil
 	}
 
-	if err := clickRecord(); err != nil {
+	if err := clickRecord("record"); err != nil {
 		return err
 	}
 	if !waitFor(base, tok, 20*time.Second, func(s status) bool { return s.Recording }) {
@@ -231,7 +251,7 @@ func proveFlow(url, dir string) error {
 	}
 	time.Sleep(900 * time.Millisecond)
 
-	if err := clickRecord(); err != nil {
+	if err := clickRecord("stop"); err != nil {
 		return err
 	}
 	if !waitFor(base, tok, 30*time.Second, func(s status) bool { return !s.Recording && s.Take != "" }) {
@@ -304,6 +324,27 @@ func proveFlow(url, dir string) error {
 	fmt.Printf("prove: take %s: clip %d bytes, guide %d bytes (%d steps), walkthrough %d bytes\n",
 		take, clip, guide, steps, demo)
 	return nil
+}
+
+// pageElementAt asks the page what it has at a point in its own pixels. If it
+// is not the Record button, the conversion from page pixels to screen pixels is
+// wrong, and this says so before the click is blamed.
+func pageElementAt(x, y float64) string {
+	js := fmt.Sprintf("(function(){var e=document.elementFromPoint(%g,%g);return e?(e.className||e.tagName||'?'):'nothing';})()", x, y)
+	out, err := window.Eval(js, 5*time.Second)
+	if err != nil {
+		return "(no answer: " + err.Error() + ")"
+	}
+	return out
+}
+
+// pageHasFocus says whether the page believes it has the keyboard focus.
+func pageHasFocus() string {
+	out, err := window.Eval("document.hasFocus()", 5*time.Second)
+	if err != nil {
+		return "(no answer: " + err.Error() + ")"
+	}
+	return out
 }
 
 // rectFromPage asks the page where its Record button is, in its own pixels.
