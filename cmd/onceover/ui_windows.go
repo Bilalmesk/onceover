@@ -197,8 +197,10 @@ func proveFlow(url, dir, uiDir string) (string, error) {
 	fmt.Printf("prove: live.js on disk: %d bytes, sha256 %s (%v)\n", len(onDisk), shortHash(onDisk), diskErr)
 	fmt.Printf("prove: live.js served: %d bytes, sha256 %s (status %d, %v)\n", len(served), shortHash(served), servedCode, servedErr)
 	fmt.Printf("prove: the served script is the one on disk: %v\n", string(served) == string(onDisk))
-	fmt.Printf("prove: served script has the wiring: wire=%v reportRect=%v\n",
-		strings.Contains(string(served), "wire:"), strings.Contains(string(served), "reportRect"))
+	fmt.Printf("prove: served script has the wiring: reportProblem=%v ocLive=%v reportRect=%v\n",
+		strings.Contains(string(served), "reportProblem"),
+		strings.Contains(string(served), "__ocLive"),
+		strings.Contains(string(served), "reportRect"))
 
 	// Ask the page what it is, rather than waiting for it to volunteer
 	// anything. Three facts settle what a silent page cannot: where it thinks
@@ -214,6 +216,8 @@ func proveFlow(url, dir, uiDir string) (string, error) {
 		{"scriptSrcs", "JSON.stringify([].map.call(document.scripts, function (s) { return s.src || ('inline:' + s.textContent.length); }))"},
 		{"counters", "typeof window.__ocCounts"},
 		{"liveMarker", "String(window.__ocLive)"},
+		{"scriptLoads", "JSON.stringify(performance.getEntriesByType('resource').filter(function (e) { return /live\\.js/.test(e.name); }).map(function (e) { return {status: e.responseStatus, ms: Math.round(e.duration), bytes: e.transferSize}; }))"},
+		{"scriptTag", "JSON.stringify([].map.call(document.scripts, function (s) { return {src: s.src, type: s.type, async: s.async, defer: s.defer}; }))"},
 		{"bodyHead", "document.body ? document.body.innerHTML.slice(0, 120).replace(/\\s+/g, ' ') : 'none'"},
 	} {
 		out, err := window.Eval(q.js, 5*time.Second)

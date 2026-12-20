@@ -223,6 +223,9 @@ document.getElementById('lang').onclick = () => {
   document.getElementById('lang').textContent = ar ? 'English' : 'العربية';
 };
 </script>
-<script src="/ui/live.js"></script>
+<!-- If the page's own script never runs, say so where it can be read: the app
+     asks this page what it is, and a script that failed to load should not look
+     like a script that ran and did nothing. -->
+<script src="/ui/live.js" onerror="window.__ocLive = 'load-error'"></script>
 </body>
 </html>

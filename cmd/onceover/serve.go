@@ -201,7 +201,11 @@ func (l *reqLog) wrap(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sw := &statusWriter{ResponseWriter: w, code: 200}
 		h.ServeHTTP(sw, r)
-		l.add(fmt.Sprintf("%s %s %d", r.Method, r.URL.Path, sw.code))
+		line := fmt.Sprintf("%s %s %d", r.Method, r.URL.Path, sw.code)
+		l.add(line)
+		// Also to the log the harness keeps, so the order of what the page asked
+		// for is visible even after the ring buffer has moved on.
+		fmt.Println("http: " + line)
 	})
 }
 
