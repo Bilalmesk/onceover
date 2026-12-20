@@ -760,66 +760,11 @@ func (r *Recorder) nameWorker() {
 func (r *Recorder) answer(q nameQuery) {
 	defer atomic.AddInt64(&r.outstanding, -1)
 
-	// A click in this app's own window is the operator stopping the recording,
-	// not part of the task. It is marked here, where the window under the point
-	// is the real one, and dropped when the take is cut.
-	ours := window.IsOurWindowAt(q.x, q.y)
-	// A run of typing is asked about the focused control first, because that is
-	// where the text went; the pointer is only the fallback. Then both trees
-	// are asked about the point: the older one names classic Win32 controls,
-	// the newer one names what WinUI, WPF and Chromium report, and only one of
-	// them may know that a field holds a password.
-	var ans treeAnswer
-	named := false
-	if q.focus {
-		if c, ok := window.Focused(); ok {
-			ans = treeAnswer{name: c.Name, rect: c.Rect, sens: c.Password}
-			if ans.sens {
-				ans.why = "password"
-			}
-			named = c.IsTextField()
-			// The two trees report "private" in different ways and either one
-			// may be the only one that has it: a password box drawn by a
-			// browser's renderer can be IsPassword to UI Automation and nothing
-			// special to the older tree. So the second tree is asked about the
-			// same control - the centre of the rectangle it just named, not the
-			// pointer, which may be somewhere else entirely - and either answer
-			// makes the run private.
-			if c.Rect != [4]int{} {
-				at := window.Inspect(c.Rect[0]+c.Rect[2]/2, c.Rect[1]+c.Rect[3]/2)
-				if !ans.sens {
-					ans.sens = at.Password
-				}
-				if ans.name == "" {
-					ans.name = at.Name
-				}
-				if ans.rect == [4]int{} {
-					ans.rect = at.Rect
-				}
-				if !ans.sens && at.Password {
-					ans.sens = true
-					ans.why = "password"
-				}
-				named = named || at.IsTextField()
-			}
-		}
-	}
-	if ans.name == "" && ans.rect == [4]int{} && !ans.sens {
-		c := window.Inspect(q.x, q.y)
-		ans = treeAnswer{name: c.Name, rect: c.Rect, sens: c.Password}
-		if ans.sens {
-			ans.why = "password"
-		}
-		named = named || c.IsTextField()
-	}
-	if q.field && !ans.sens && !named {
-		// Neither tree named a control a person could have typed into. What
-		// they typed is not recorded, because the one case this cannot afford
-		// to get wrong is a field that had not been named yet - a page whose
-		// accessibility tree is still coming up looks exactly like this.
-		ans.sens = true
-		ans.why = "no-control"
-	}
+	// A tree that does not answer must not stop the next question being asked:
+	// one call that never returns would leave every later step unnamed for the
+	// rest of the take. So the question has a deadline, and a question that
+	// misses it is answered with nothing rather than with a guess.
+	ans, _, ours := askTree(q)
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -840,10 +785,82 @@ func (r *Recorder) answer(q nameQuery) {
 	}
 }
 
-// applyTreeAnswer writes what the tree said onto an event. Rect is moved into
-// the capture's own space, and a typed run gets the control as its field: that
-// rectangle is where the text went, which is what the guide names and what the
-// redactor hides.
+// askTree asks the interfaces about an event, with a deadline. A click in this
+// app's own window is the operator stopping the recording, not part of the
+// task, and that is decided here, where the window under the point is the real
+// one.
+func askTree(q nameQuery) (ans treeAnswer, named, ours bool) {
+	type result struct {
+		ans   treeAnswer
+		named bool
+		ours  bool
+	}
+	done := make(chan result, 1)
+	go func() {
+		ours := window.IsOurWindowAt(q.x, q.y)
+		var a treeAnswer
+		named := false
+		if q.focus {
+			if c, ok := window.Focused(); ok {
+				a = treeAnswer{name: c.Name, rect: c.Rect, sens: c.Password}
+				if a.sens {
+					a.why = "password"
+				}
+				named = c.IsTextField()
+				// The two trees report "private" in different ways and either
+				// one may be the only one that has it: a password box drawn by
+				// a browser's renderer can be IsPassword to UI Automation and
+				// nothing special to the older tree. So the second tree is asked
+				// about the same control - the centre of the rectangle it just
+				// named, not the pointer, which may be somewhere else entirely.
+				if c.Rect != [4]int{} {
+					at := window.Inspect(c.Rect[0]+c.Rect[2]/2, c.Rect[1]+c.Rect[3]/2)
+					if !a.sens && at.Password {
+						a.sens = true
+						a.why = "password"
+					}
+					if a.name == "" {
+						a.name = at.Name
+					}
+					if a.rect == [4]int{} {
+						a.rect = at.Rect
+					}
+					named = named || at.IsTextField()
+				}
+			}
+		}
+		if a.name == "" && a.rect == [4]int{} && !a.sens {
+			c := window.Inspect(q.x, q.y)
+			a = treeAnswer{name: c.Name, rect: c.Rect, sens: c.Password}
+			if a.sens {
+				a.why = "password"
+			}
+			named = named || c.IsTextField()
+		}
+		if q.field && !a.sens && !named {
+			// Neither tree named a control a person could have typed into. What
+			// they typed is not recorded, because the one case this cannot
+			// afford to get wrong is a field that had not been named yet - a
+			// page whose accessibility tree is still coming up looks exactly
+			// like this.
+			a.sens = true
+			a.why = "no-control"
+		}
+		done <- result{ans: a, named: named, ours: ours}
+	}()
+	select {
+	case r := <-done:
+		return r.ans, r.named, r.ours
+	case <-time.After(900 * time.Millisecond):
+		// No answer in time. A typed run is withheld on a missing answer, which
+		// is the safe side; a click simply goes unnamed.
+		if q.field {
+			return treeAnswer{sens: true, why: "no-answer"}, false, false
+		}
+		return treeAnswer{}, false, false
+	}
+}
+
 // applyTreeAnswer writes what the trees said onto an event. Rect is moved into
 // the capture's own space, and a typed run gets the control as its field: that
 // rectangle is where the text went, which is what the guide names and what the

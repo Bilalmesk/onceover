@@ -85,6 +85,10 @@ func cmdSelftest(args []string) {
 			} else if e.Sens {
 				withheld = e.SensWhy
 			}
+			// The event itself, because "no text and not withheld" is the one
+			// state that looks like a broken hook and is not.
+			fmt.Printf("type event: %d characters, sensitive=%t reason=%q at %d,%d name=%q\n",
+				len(e.Text), e.Sens, e.SensWhy, e.X, e.Y, e.Name)
 		}
 	}
 	fmt.Printf("hooks: %d events: %s\n", len(ev), events.Describe(ev))
