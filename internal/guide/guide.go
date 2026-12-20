@@ -542,6 +542,9 @@ func ValidEdits(rows []Row) error {
 		if r.T <= 0 {
 			return fmt.Errorf("step %d has no moment in the recording", i+1)
 		}
+		if strings.TrimSpace(r.Title) == "" {
+			return fmt.Errorf("step %d has no name", i+1)
+		}
 	}
 	return nil
 }
@@ -577,9 +580,9 @@ func ApplyEdits(derived []Step, saved []Row) []Step {
 		if t := strings.TrimSpace(row.Title); t != "" {
 			st.Title = t
 		}
-		if d := strings.TrimSpace(row.Detail); d != "" {
-			st.Detail = d
-		}
+		// The detail is the person's too, including when they clear it: a step
+		// they renamed should not keep the take's old description under it.
+		st.Detail = strings.TrimSpace(row.Detail)
 		st.N = i + 1
 		out = append(out, st)
 	}

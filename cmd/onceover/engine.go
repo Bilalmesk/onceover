@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Bilalmesk/onceover/internal/guide"
 	"github.com/Bilalmesk/onceover/internal/session"
 )
 
@@ -209,6 +210,55 @@ func (e *engine) routes(mux *http.ServeMux) {
 			return
 		}
 		writeJSON(w, map[string]any{"building": true, "take": name})
+	})
+
+	// The person's own list of steps, saved and rebuilt. This is the one route
+	// the review step needs: the take derives what happened, and this is where
+	// a person can say it differently. Reading needs no route of its own -
+	// /api/take/<name> already returns the list the build wrote.
+	mux.HandleFunc("/api/steps", func(w http.ResponseWriter, r *http.Request) {
+		if !e.authed(w, r) {
+			return
+		}
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST only", http.StatusMethodNotAllowed)
+			return
+		}
+		name := filepath.Base(r.URL.Query().Get("take"))
+		if name == "" || name == "." {
+			http.Error(w, "take is required", http.StatusBadRequest)
+			return
+		}
+		var body struct {
+			Steps []guide.Row `json:"steps"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+			http.Error(w, "bad step list: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		if err := guide.ValidEdits(body.Steps); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		dir := filepath.Join(e.root, name, "out")
+		if !fileExists(filepath.Join(dir, "steps.json")) {
+			http.Error(w, "no such take", http.StatusNotFound)
+			return
+		}
+		b, err := json.MarshalIndent(body.Steps, "", "  ")
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if err := os.WriteFile(filepath.Join(dir, "steps.json"), append(b, '\n'), 0o644); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if !e.startBuild(name) {
+			http.Error(w, "already building", http.StatusConflict)
+			return
+		}
+		writeJSON(w, map[string]any{"saved": len(body.Steps), "building": true, "take": name})
 	})
 
 	mux.HandleFunc("/api/open", func(w http.ResponseWriter, r *http.Request) {

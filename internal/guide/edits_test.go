@@ -39,6 +39,19 @@ func TestApplyEditsKeepsTheTakeAndTakesThePersonsWords(t *testing.T) {
 	}
 }
 
+// Clearing a detail clears it. A step the person renamed should not keep the
+// take's old description underneath, which is the thing that reads as a bug.
+func TestApplyEditsLetsAPersonClearADetail(t *testing.T) {
+	derived := []Step{{N: 1, T: 1000, Title: `Type "Acme"`, Detail: "Customer field"}}
+	got := ApplyEdits(derived, []Row{{T: 1000, Title: "Name the client", Detail: ""}})
+	if got[0].Detail != "" {
+		t.Fatalf("the old detail survived the edit: %q", got[0].Detail)
+	}
+	if got[0].Title != "Name the client" {
+		t.Fatalf("the new title did not land: %q", got[0].Title)
+	}
+}
+
 // A list that cannot be applied says which row is wrong, because "bad request"
 // on a list of seven is not something a person can act on.
 func TestValidEditsSaysWhichRowIsWrong(t *testing.T) {
@@ -52,5 +65,12 @@ func TestValidEditsSaysWhichRowIsWrong(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "step 2") {
 		t.Fatalf("the error does not name the row: %v", err)
+	}
+	err = ValidEdits([]Row{{T: 1000, Title: "a"}, {T: 2000, Title: "   "}})
+	if err == nil {
+		t.Fatal("a step with no name was accepted")
+	}
+	if !strings.Contains(err.Error(), "step 2 has no name") {
+		t.Fatalf("a nameless step does not say so: %v", err)
 	}
 }

@@ -65,6 +65,26 @@
   .n{flex:0 0 22px;height:22px;border-radius:50%;background:#1c2740;color:#a5b4fc;font-size:11.5px;
     font-weight:700;display:flex;align-items:center;justify-content:center}
   .steps small{display:block;color:#6f819c;font-size:11.8px;margin-top:2px}
+  .steps .edit{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+  .steps .t,.steps .d{outline:none;border-radius:5px;padding:1px 5px;margin-left:-5px;
+    line-height:1.35;word-break:break-word}
+  .steps .t{font-size:13.2px;color:#dbe4f2}
+  .steps .d{font-size:11.8px;color:#8fa1ba}
+  .steps .t:hover,.steps .d:hover{background:#121b29}
+  .steps .t:focus,.steps .d:focus{background:#0d1420;box-shadow:inset 0 0 0 1px #3b82f6}
+  .steps .d:empty:before{content:attr(data-ph);color:#4f5f77;opacity:0}
+  .steps li:hover .d:empty:before,.steps .d:focus:before{opacity:1}
+  .steps .acts{display:flex;gap:2px;opacity:.5;align-items:center}
+  .steps li:hover .acts,.steps li:focus-within .acts{opacity:1}
+  .steps .acts button{background:none;border:1px solid #1e293b;color:#9fb0c9;border-radius:5px;
+    width:22px;height:22px;line-height:1;font-size:12px;cursor:pointer;padding:0}
+  .steps .acts button:hover:not(:disabled){color:#dbe4f2;border-color:#334155}
+  .steps .acts button:disabled{opacity:.3;cursor:default}
+  .steps-foot{display:flex;align-items:center;gap:10px;padding:0 18px 14px;min-height:22px}
+  .steps-foot .save{background:#1d4ed8;border:none;color:#fff;border-radius:7px;padding:6px 11px;
+    font:inherit;font-size:12.4px;cursor:pointer}
+  .steps-foot .save:disabled{background:#1b2536;color:#5d6f88;cursor:default}
+  .steps-foot .note{color:#7f8fa8;font-size:11.8px}
   .row{display:flex;align-items:center;justify-content:space-between;gap:12px;
     padding:13px 18px;border-top:1px solid #17202f;font-size:13px;color:#b9c6dc}
   .pill{font-size:11.5px;font-weight:650;padding:4px 9px;border-radius:999px;background:#16233a;color:#93a7c6}
@@ -174,6 +194,10 @@
           <li><span class="n">6</span><div><span data-s="s6">Click the VAT toggle</span></div></li>
           <li><span class="n">7</span><div><span data-s="s7">Click "Save &amp; export"</span></div></li>
         </ol>
+        <div class="steps-foot">
+          <button class="save" id="saveSteps" disabled data-s="saveSteps">Save and rebuild</button>
+          <span class="note" id="stepsNote" data-s="stepsNote"></span>
+        </div>
         <div class="row"><span data-s="onDevice">Everything stays on this machine</span><span class="pill" data-s="offline">Offline</span></div>
       </section>
     </div>
@@ -215,7 +239,13 @@ const EN = {
   stRec:"Recording from the window's Record button",
   noTakes:"No takes yet", noTakesSub:"Record one to get the clip, the guide and the walkthrough.",
   finishing:"finishing the recording", building:"building the clip, the guide and the walkthrough",
-  close:"Close", theClip:"The clip", theGuide:"The guide", theWalk:"The walkthrough"
+  close:"Close", theClip:"The clip", theGuide:"The guide", theWalk:"The walkthrough",
+  stepName:"Step name", stepDetail:"Detail line", moveUp:"Move up", moveDown:"Move down",
+  removeStep:"Remove this step", saveSteps:"Save and rebuild",
+  stepsChanged:"Changed. Save to rebuild the clip, the guide and the walkthrough.",
+  stepsSaved:"Saved. The clip, the guide and the walkthrough are rebuilt.",
+  savingSteps:"Saving and rebuilding the clip, the guide and the walkthrough.",
+  stepNeedsName:"Step {n} needs a name", stepNeedsOne:"A take needs at least one step"
 };
 const AR = {
   library:"المكتبة", recording:"التسجيل", settings:"الإعدادات", title:"تسجيلاتك",
@@ -236,7 +266,13 @@ const AR = {
   stRec:"التسجيل من زر التسجيل في النافذة",
   noTakes:"لا توجد تسجيلات بعد", noTakesSub:"سجّل مهمة واحدة لتحصل على المقطع والدليل والجولة التفاعلية.",
   finishing:"إنهاء التسجيل", building:"جارٍ إنشاء المقطع والدليل والجولة التفاعلية.",
-  close:"إغلاق", theClip:"المقطع", theGuide:"الدليل", theWalk:"الجولة التفاعلية"
+  close:"إغلاق", theClip:"المقطع", theGuide:"الدليل", theWalk:"الجولة التفاعلية",
+  stepName:"اسم الخطوة", stepDetail:"سطر التفصيل", moveUp:"تحريك للأعلى", moveDown:"تحريك للأسفل",
+  removeStep:"حذف هذه الخطوة", saveSteps:"حفظ وإعادة البناء",
+  stepsChanged:"تغيّرت القائمة. احفظ لإعادة بناء المقطع والدليل والجولة التفاعلية.",
+  stepsSaved:"تم الحفظ، وأُعيد بناء المقطع والدليل والجولة التفاعلية.",
+  savingSteps:"جارٍ الحفظ وإعادة بناء المقطع والدليل والجولة التفاعلية.",
+  stepNeedsName:"الخطوة {n} بلا اسم", stepNeedsOne:"يحتاج التسجيل إلى خطوة واحدة على الأقل"
 };
 let ar = new URLSearchParams(location.search).get('lang') === 'ar';
 const root = document.getElementById('root');

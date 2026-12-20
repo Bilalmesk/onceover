@@ -55,7 +55,15 @@ jobs:
       - name: the page in a real browser
         run: |
           go build -o onceover ./cmd/onceover
-          mkdir -p /tmp/takes
+          # The window's step panel has nothing to show without a take, and this
+          # job has no display to record one on. A take is take.json, its events
+          # and the step list the build wrote, so the fixture is those three
+          # files - the page check then drives the panel for real.
+          mkdir -p /tmp/takes/panel/out /tmp/takes/panel/guide
+          printf '%s\n' '{"name":"panel","width":1280,"height":800,"fps":30,"duration_ms":9000,"start_epoch_ms":1766250000000,"os":"linux","source":"xvfb"}' > /tmp/takes/panel/take.json
+          printf '%s\n' '{"t":1766250001000,"type":"click","x":100,"y":120,"button":1}' '{"t":1766250003000,"type":"type","x":300,"y":240,"text":"Acme"}' '{"t":1766250006000,"type":"click","x":900,"y":700,"button":1}' > /tmp/takes/panel/events.jsonl
+          printf '%s\n' '[{"n":1,"title":"Click \"New invoice\"","out_ms":480,"image":"step-01.png","t":1000,"kind":"click","click":[100,120]},{"n":2,"title":"Type \"Acme\"","out_ms":2500,"image":"step-02.png","t":3000,"kind":"type","click":[300,240]},{"n":3,"title":"Click \"Save\"","out_ms":5200,"image":"step-03.png","t":6000,"kind":"click","click":[900,700]}]' > /tmp/takes/panel/out/steps.json
+          printf 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==' | base64 -d > /tmp/takes/panel/guide/step-01.png
           ./onceover serve --dir /tmp/takes --ui ui --addr 127.0.0.1:7811 > /tmp/serve.log 2>&1 &
           for i in $(seq 1 40); do grep -q token= /tmp/serve.log && break; sleep 0.25; done
           url=$(grep -o 'http://[^ ]*token=[a-f0-9]*' /tmp/serve.log | head -1)

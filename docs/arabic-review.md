@@ -57,6 +57,17 @@ English, because that is what the reader will see on their own screen.
 | `theClip` | The clip | المقطع |
 | `theGuide` | The guide | الدليل |
 | `theWalk` | The walkthrough | الجولة التفاعلية |
+| `stepName` | Step name | اسم الخطوة |
+| `stepDetail` | Detail line | سطر التفصيل |
+| `moveUp` | Move up | تحريك للأعلى |
+| `moveDown` | Move down | تحريك للأسفل |
+| `removeStep` | Remove this step | حذف هذه الخطوة |
+| `saveSteps` | Save and rebuild | حفظ وإعادة البناء |
+| `stepsChanged` | Changed. Save to rebuild the clip, the guide and the walkthrough. | تغيّرت القائمة. احفظ لإعادة بناء المقطع والدليل والجولة التفاعلية. |
+| `stepsSaved` | Saved. The clip, the guide and the walkthrough are rebuilt. | تم الحفظ، وأُعيد بناء المقطع والدليل والجولة التفاعلية. |
+| `savingSteps` | Saving and rebuilding the clip, the guide and the walkthrough. | جارٍ الحفظ وإعادة بناء المقطع والدليل والجولة التفاعلية. |
+| `stepNeedsName` | Step {n} needs a name | الخطوة {n} بلا اسم |
+| `stepNeedsOne` | A take needs at least one step | يحتاج التسجيل إلى خطوة واحدة على الأقل |
 
 ## Not in the dictionary yet
 
