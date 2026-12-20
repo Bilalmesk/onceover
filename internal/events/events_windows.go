@@ -373,7 +373,7 @@ func mouseProc(nCode int32, wParam uintptr, lParam uintptr) uintptr {
 				}
 				r.lastClick = now
 				id := r.add(model.Event{T: now, Type: "click", X: x, Y: y, Button: button})
-				r.askName(id, int(ms.Pt.X), int(ms.Pt.Y), false)
+				r.askName(id, int(ms.Pt.X), int(ms.Pt.Y))
 			case wmMouseWheel:
 				delta := int(int16(ms.MouseData >> 16))
 				r.add(model.Event{T: now, Type: "scroll", X: x, Y: y, DY: delta / 120})
@@ -409,8 +409,8 @@ func keyProc(nCode int32, wParam uintptr, lParam uintptr) uintptr {
 			}
 			if text && ch >= 32 {
 				// The first character of a run is where the field is asked
-				// about: the pointer is on the control the person is typing
-				// into, and the run is one event, so it is asked once.
+				// about: the run is one event, so it is asked once, and the
+				// answer has the whole run to arrive in.
 				var askID int64
 				var askX, askY int
 				r.mu.Lock()
@@ -708,8 +708,8 @@ func Describe(ev []model.Event) string {
 // askName queues an event for the accessibility tree. It never blocks: the
 // hook is on a thread with a deadline, and a slow answer is worth less than a
 // hook that keeps working.
-func (r *Recorder) askName(id int64, x, y int, field bool) {
-	r.enqueue(nameQuery{id: id, x: x, y: y, field: field})
+func (r *Recorder) askName(id int64, x, y int) {
+	r.enqueue(nameQuery{id: id, x: x, y: y})
 }
 
 // askField asks about the control the text is going into: the focused one when
