@@ -63,6 +63,18 @@ jobs:
           fi
           echo "app files changed: $(echo "$app" | tr '\n' ' ')"
           if gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            # On main the number decides whether anything publishes, so a stale
+            # one is a failure. On a pull request it is provisional: it will be
+            # re-bumped at merge or it will not, and failing a PR for it teaches
+            # everyone to bump defensively - which is how two branches end up on
+            # the same number. The merge rule, written down because it is the
+            # other half of this: whoever merges second bumps to the next
+            # unpublished number at the moment of merging, and the release job's
+            # refusal is the backstop if they forget.
+            if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ]; then
+              echo "::warning title=Version is already published::this changes the app but v$version is already out. That is fine on a pull request; the second of the two branches to merge bumps to the next unpublished number."
+              exit 0
+            fi
             echo "::error title=Nothing will publish::this changes the app but v$version is already published, so nothing will publish. Bump the version in cmd/onceover/main.go and add docs/release-notes-<version>.md."
             exit 1
           fi
