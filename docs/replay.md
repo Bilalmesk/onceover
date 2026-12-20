@@ -124,20 +124,30 @@ report.
 
 So the matcher has a second rule, and only one:
 
-**Prefix and suffix.** A recorded name matches a live name when they share their
-leading word (three characters or more) and their trailing word, and differ only
-in between. `Invoice INV-0042` matches `Invoice INV-0197`. It is reported as
-`matched-with-data`, a warning that shows both strings, never a plain pass -
-because the rule cannot know that the difference is data rather than a change of
-meaning, and a person can tell in a second.
+**Same first word, one token of difference.** Split both names on whitespace.
+A recorded name matches a live name when they have the same first word (three
+characters or more, case-insensitively), each name is exactly two tokens long,
+and the second tokens differ. `Invoice INV-0042` matches `Invoice INV-0197`:
+same first word, two tokens each, and the second is the data.
+
+That is the rule the example above needs, and the example is the motivating
+case, so the rule changed rather than the example. An earlier draft said "share
+their leading and trailing word", which the example does not satisfy - the
+trailing words are `INV-0042` and `INV-0197` and they are the data, not the
+stable part. Describing it loosely would have produced tests written against the
+loose description and a feature that fails the one case it exists for.
 
 The limit, stated plainly rather than discovered by a user:
 
-- A name where the data comes first (`INV-0042 · Invoice`) does not match by this
-  rule. It reports missing, with both the recorded name and every name in the
-  window, which is enough for a person to see what happened.
-- A name whose stable part is a single word shorter than three characters does
-  not match either, because "Add" and "Add note" would collide.
+- Data first (`INV-0042 · Invoice`) does not match: the first words differ. It
+  reports missing, with the recorded name and every name in the window.
+- More than one data token (`Invoice INV-0042 net 30`) does not match: the name
+  is longer than two tokens. Reported missing rather than guessed at.
+- A first word shorter than three characters does not match, because "Add" and
+  "Add note" would collide.
+- A recorded name that is one token does not match a live name that is two. A
+  control that gained a token is a different control, and a person should see it
+  rather than have it matched quietly.
 - Two live controls that both satisfy the rule is the ambiguous case again: the
   nearest to the recorded point is taken and the report says so.
 - A take recorded before this rule existed behaves exactly as it does now: exact

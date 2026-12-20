@@ -42,11 +42,12 @@ type Step struct {
 type Status string
 
 const (
-	Found      Status = "found"       // one control, by name
-	Ambiguous  Status = "ambiguous"   // several by name, the nearest taken
-	ByPosition Status = "by-position" // no name matched, the recorded rectangle used
-	Missing    Status = "missing"     // nothing matched
-	NoTarget   Status = "no-target"   // the take recorded nothing to look for
+	Found      Status = "found"             // one control, by name
+	Ambiguous  Status = "ambiguous"         // several by name, the nearest taken
+	WithData   Status = "matched-with-data" // matched on the first word; the rest is data
+	ByPosition Status = "by-position"       // no name matched, the recorded rectangle used
+	Missing    Status = "missing"           // nothing matched
+	NoTarget   Status = "no-target"         // the take recorded nothing to look for
 )
 
 // Result is one step's answer.
@@ -98,6 +99,15 @@ func Resolve(f Finder, windowTitle string, steps []Step) ([]Result, error) {
 			r.Note = fmt.Sprintf("%d controls answer to %q; took the one at %d,%d, nearest the recorded point",
 				len(hits), s.Name, hits[best].Rect[0], hits[best].Rect[1])
 		default:
+			// Nothing matched by name. A name that carries data will never
+			// match exactly, so it gets one rule and one warning.
+			if withData := byData(s.Name, names, hits); withData != nil {
+				r.Status = WithData
+				r.Chosen = withData
+				r.Note = fmt.Sprintf("matched %q as data: the window has %q", s.Name, withData.Name)
+				out = append(out, r)
+				continue
+			}
 			if s.Control != [4]int{} {
 				r.Status = ByPosition
 				r.Chosen = &Hit{Name: s.Name, Rect: s.Control}
@@ -110,6 +120,41 @@ func Resolve(f Finder, windowTitle string, steps []Step) ([]Result, error) {
 		out = append(out, r)
 	}
 	return out, nil
+}
+
+// byData looks for a control whose name differs from the recorded one only in
+// its second token, and returns it with its rectangle when the finder gave us
+// one.
+func byData(recorded string, names []string, hits []Hit) *Hit {
+	for _, n := range names {
+		if !MatchName(recorded, n) {
+			continue
+		}
+		for i := range hits {
+			if hits[i].Name == n {
+				return &hits[i]
+			}
+		}
+		return &Hit{Name: n}
+	}
+	return nil
+}
+
+// MatchName is the one rule for a name that carries data: same first word of
+// three characters or more, exactly two tokens in each name, and the second
+// tokens differ. "Invoice INV-0042" matches "Invoice INV-0197"; "Invoice
+// INV-0042 net 30" does not, and neither does "Invoice" against "Invoice
+// INV-0042", because a control that gained a token is a different control.
+func MatchName(recorded, live string) bool {
+	r := strings.Fields(recorded)
+	l := strings.Fields(live)
+	if len(r) != 2 || len(l) != 2 {
+		return false
+	}
+	if len(r[0]) < 3 || !strings.EqualFold(r[0], l[0]) {
+		return false
+	}
+	return !strings.EqualFold(r[1], l[1])
 }
 
 // nearest returns the index of the hit closest to the point, measured from the
@@ -134,6 +179,7 @@ type Summary struct {
 	Total     int
 	Resolved  int
 	Ambiguous int
+	WithData  int
 	ByPos     int
 	Missing   int
 	NoTarget  int
@@ -148,6 +194,9 @@ func Summarise(results []Result) Summary {
 		case Ambiguous:
 			s.Resolved++
 			s.Ambiguous++
+		case WithData:
+			s.Resolved++
+			s.WithData++
 		case ByPosition:
 			s.ByPos++
 		case Missing:
@@ -172,6 +221,9 @@ func (s Summary) Line() string {
 	if s.Ambiguous > 0 {
 		parts = append(parts, fmt.Sprintf("%d by nearest match", s.Ambiguous))
 	}
+	if s.WithData > 0 {
+		parts = append(parts, fmt.Sprintf("%d matched on a name that carries data", s.WithData))
+	}
 	if s.ByPos > 0 {
 		parts = append(parts, fmt.Sprintf("%d by position only", s.ByPos))
 	}
@@ -195,6 +247,8 @@ func Report(results []Result) string {
 			mark = "ok, found by name"
 		case Ambiguous:
 			mark = "ok, " + r.Note
+		case WithData:
+			mark = "MATCHED WITH DATA - " + r.Note
 		case ByPosition:
 			mark = "BY POSITION - " + r.Note
 		case Missing:

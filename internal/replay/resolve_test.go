@@ -116,3 +116,55 @@ func TestATakeWithNothingToLookForSaysSo(t *testing.T) {
 		t.Fatalf("the summary counts a step it never looked for: %q", line)
 	}
 }
+
+// The motivating pair, exactly as the design writes it. The rule was described
+// once as "share their leading and trailing word", which this pair does not
+// satisfy - the trailing words are the data. If the rule and the example ever
+// disagree again, this is the test that says so.
+func TestANameThatCarriesDataMatchesOnItsFirstWord(t *testing.T) {
+	if !MatchName("Invoice INV-0042", "Invoice INV-0197") {
+		t.Fatal("the motivating pair does not match, so the rule and the example disagree again")
+	}
+	// And the limits, each of which is a sentence in the design.
+	for _, c := range []struct {
+		recorded, live string
+		want           bool
+	}{
+		{"INV-0042 · Invoice", "INV-0197 · Invoice", false},           // data first
+		{"Invoice INV-0042 net 30", "Invoice INV-0197 net 30", false}, // more than one data token
+		{"Add", "Add note", false},                                    // first word too short
+		{"Invoice", "Invoice INV-0042", false},                        // a control that gained a token
+		{"Invoice INV-0042", "Invoice INV-0042", false},               // identical: that is an exact match, not this rule
+	} {
+		if got := MatchName(c.recorded, c.live); got != c.want {
+			t.Fatalf("MatchName(%q, %q) = %v, want %v", c.recorded, c.live, got, c.want)
+		}
+	}
+}
+
+// Through Resolve: a data-bearing name is found, and it is a warning rather
+// than a plain pass, with both strings shown.
+func TestADataNameIsAFoundStepAndStillAWarning(t *testing.T) {
+	f := &fake{
+		hits:  map[string][]Hit{},
+		names: []string{"Customer", "Invoice INV-0197", "Save & export"},
+	}
+	steps := []Step{{N: 1, Title: "Open the invoice", Kind: "click", Name: "Invoice INV-0042", Click: [2]int{300, 200}}}
+	got, err := Resolve(f, "Ledgerly", steps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[0].Status != WithData {
+		t.Fatalf("status is %s, want matched-with-data: %+v", got[0].Status, got[0])
+	}
+	report := Report(got)
+	if !strings.Contains(report, "MATCHED WITH DATA") {
+		t.Fatalf("the report does not flag the data match:\n%s", report)
+	}
+	if !strings.Contains(report, "Invoice INV-0197") {
+		t.Fatalf("the report does not show the name it matched:\n%s", report)
+	}
+	if !strings.Contains(report, "1 of 1 resolved") || !strings.Contains(report, "carries data") {
+		t.Fatalf("the summary does not count it as resolved and flagged:\n%s", report)
+	}
+}
