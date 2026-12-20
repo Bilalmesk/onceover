@@ -27,6 +27,12 @@ type Event struct {
 	Title  string `json:"title,omitempty"`  // foreground window title
 	Sens   bool   `json:"sensitive,omitempty"`
 	Field  []int  `json:"field,omitempty"` // x,y,w,h of the field typed into
+	// Name is what the control called itself in the accessibility tree when it
+	// was clicked, and Rect is where it said it was. The guide labels a step
+	// with the control's own name rather than reading pixels, so a guide does
+	// not depend on an optical reader being installed.
+	Name string `json:"name,omitempty"`
+	Rect []int  `json:"rect,omitempty"` // x,y,w,h of the control, source pixels
 }
 
 // Take is take.json.

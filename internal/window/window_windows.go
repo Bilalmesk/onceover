@@ -28,6 +28,11 @@ var (
 	user32   = syscall.NewLazyDLL("user32.dll")
 	kernel32 = syscall.NewLazyDLL("kernel32.dll")
 	ole32    = syscall.NewLazyDLL("ole32.dll")
+	oleacc   = syscall.NewLazyDLL("oleacc.dll")
+	oleaut   = syscall.NewLazyDLL("oleaut32.dll")
+
+	procAccessibleFromPoint = oleacc.NewProc("AccessibleObjectFromPoint")
+	procSysFreeString       = oleaut.NewProc("SysFreeString")
 
 	procRegisterClassEx    = user32.NewProc("RegisterClassExW")
 	procCreateWindowEx     = user32.NewProc("CreateWindowExW")
@@ -1376,4 +1381,53 @@ func FindWindow(titlePart, imagePart string) (hwnd uintptr, x, y, w, h int, ok b
 	})
 	procEnumWindows.Call(cb, 0)
 	return
+}
+
+// IAccessible's own methods, after IUnknown (0-2) and IDispatch (3-6).
+const (
+	accName     = 10
+	accLocation = 22
+)
+
+// msaaVariant is VARIANT, sixteen bytes, holding a child id.
+type msaaVariant struct {
+	VT  uint16
+	R1  uint16
+	R2  uint16
+	R3  uint16
+	Val uint64
+}
+
+// InitCOMForAccessibility prepares the calling thread for the accessibility
+// API. It is apartment threaded because that is what most accessibility
+// providers expect.
+func InitCOMForAccessibility() {
+	procCoInitializeEx.Call(0, 2) // COINIT_APARTMENTTHREADED
+}
+
+// ControlAt asks the accessibility tree what control sits at a screen point and
+// where it says it is. This is the name a person reads on the button, reported
+// by the application itself - no pixels, no optical reader, nothing to install.
+func ControlAt(x, y int) (name string, rect [4]int, ok bool) {
+	packed := uintptr(uint64(uint32(x)) | uint64(uint32(y))<<32)
+	var acc unsafe.Pointer
+	child := msaaVariant{VT: 3} // VT_I4, CHILDID_SELF
+	if r, _, _ := procAccessibleFromPoint.Call(packed, uintptr(unsafe.Pointer(&acc)), uintptr(unsafe.Pointer(&child))); int32(r) < 0 || acc == nil {
+		return "", rect, false
+	}
+	a := &comPtr{p: acc}
+	defer a.release()
+
+	var bstr uintptr
+	if r := a.call(accName, uintptr(unsafe.Pointer(&child)), uintptr(unsafe.Pointer(&bstr))); int32(r) >= 0 && bstr != 0 {
+		name = strings.TrimSpace(utf16String((*uint16)(unsafe.Pointer(bstr))))
+		procSysFreeString.Call(bstr)
+	}
+
+	var l, t, w, h int32
+	if r := a.call(accLocation, uintptr(unsafe.Pointer(&l)), uintptr(unsafe.Pointer(&t)),
+		uintptr(unsafe.Pointer(&w)), uintptr(unsafe.Pointer(&h)), uintptr(unsafe.Pointer(&child))); int32(r) >= 0 && w > 0 && h > 0 {
+		rect = [4]int{int(l), int(t), int(w), int(h)}
+	}
+	return name, rect, name != "" || rect != [4]int{}
 }

@@ -64,6 +64,11 @@ type action struct {
 	text  string
 	sens  bool
 	field []int
+	// name and rect are what the control called itself, and where it said it
+	// was, when it was clicked. They come from the accessibility tree at record
+	// time, which is where a button's own words come from.
+	name string
+	rect []int
 }
 
 // actions folds clicks and the typing that follows them into single steps.
@@ -76,7 +81,7 @@ func actions(evs []model.Event) []action {
 			if lastClick != nil && e.T-lastClick.t < 450 && abs(e.X-lastClick.x) < 6 && abs(e.Y-lastClick.y) < 6 {
 				continue // double click is one action
 			}
-			acts = append(acts, action{t: e.T, kind: "click", x: e.X, y: e.Y})
+			acts = append(acts, action{t: e.T, kind: "click", x: e.X, y: e.Y, name: e.Name, rect: e.Rect})
 			lastClick = &acts[len(acts)-1]
 		case "type":
 			if lastClick != nil && e.T-lastClick.t < 2000 && abs(e.X-lastClick.x) < 80 && abs(e.Y-lastClick.y) < 60 {
@@ -84,10 +89,16 @@ func actions(evs []model.Event) []action {
 				lastClick.text = e.Text
 				lastClick.sens = e.Sens
 				lastClick.field = e.Field
+				if e.Name != "" {
+					lastClick.name = e.Name
+				}
+				if len(e.Rect) == 4 {
+					lastClick.rect = e.Rect
+				}
 				lastClick.t = e.T
 				continue
 			}
-			acts = append(acts, action{t: e.T, kind: "type", x: e.X, y: e.Y, text: e.Text, sens: e.Sens, field: e.Field})
+			acts = append(acts, action{t: e.T, kind: "type", x: e.X, y: e.Y, text: e.Text, sens: e.Sens, field: e.Field, name: e.Name, rect: e.Rect})
 			lastClick = &acts[len(acts)-1]
 		}
 	}
@@ -157,10 +168,16 @@ func Derive(p *project.Project, cam *camera.Cam, tl *timeline.Map, o Options) ([
 		}
 		switch a.kind {
 		case "click":
-			if label.Text != "" {
+			switch {
+			case a.name != "":
+				st.Title = `Click "` + a.name + `"`
+			case label.Text != "":
 				st.Title = `Click "` + label.Text + `"`
-			} else {
-				st.Title = "Click here"
+			case windowName(p, a) != "":
+				st.Title = "Click in " + windowName(p, a)
+			default:
+				// No name anywhere: say what was done, not "click here".
+				st.Title = "Click on the screen"
 			}
 		case "type":
 			// The keyboard cannot always say what was typed: a session with no
@@ -191,6 +208,8 @@ func Derive(p *project.Project, cam *camera.Cam, tl *timeline.Map, o Options) ([
 		// Outline the control: the OCR line if we found one, else the field.
 		var target image.Rectangle
 		switch {
+		case len(a.rect) == 4 && a.rect[2] > 4 && a.rect[3] > 4:
+			target = image.Rect(a.rect[0]-x0, a.rect[1]-y0, a.rect[0]-x0+a.rect[2], a.rect[1]-y0+a.rect[3])
 		case a.kind == "type" && len(a.field) == 4:
 			target = image.Rect(a.field[0]-x0, a.field[1]-y0, a.field[0]-x0+a.field[2], a.field[1]-y0+a.field[3])
 		case !label.Box.Empty():
@@ -590,3 +609,18 @@ func minF(a, b float64) float64 {
 	return b
 }
 func dist(x, y float64) float64 { return math.Sqrt(x*x + y*y) }
+
+// windowName is the application a step happened in, from the window title
+// recorded with the click. It is used only when the control itself had no name.
+func windowName(p *project.Project, a action) string {
+	for _, e := range p.Events {
+		if e.T == a.t && e.Title != "" {
+			t := strings.TrimSpace(e.Title)
+			if i := strings.LastIndex(t, " - "); i >= 0 {
+				t = strings.TrimSpace(t[i+3:])
+			}
+			return t
+		}
+	}
+	return ""
+}

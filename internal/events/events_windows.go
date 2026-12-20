@@ -18,6 +18,7 @@ import (
 	"unsafe"
 
 	"github.com/Bilalmesk/onceover/internal/model"
+	"github.com/Bilalmesk/onceover/internal/window"
 )
 
 var (
@@ -111,6 +112,15 @@ type Recorder struct {
 	started   bool
 	stopOnce  sync.Once
 	done      chan struct{}
+	names     chan nameQuery
+}
+
+// nameQuery is a click waiting for the accessibility tree to say what was hit.
+// The hook itself must return in milliseconds, so the question is asked on
+// another thread and the answer is written back onto the event.
+type nameQuery struct {
+	x, y int
+	t    int64
 }
 
 var (
@@ -121,8 +131,9 @@ var (
 // Start installs the hooks. The caller gets a recorder that is already
 // collecting; Stop must be called to unhook and read the events.
 func Start(originX, originY int) (*Recorder, error) {
-	r := &Recorder{originX: originX, originY: originY, done: make(chan struct{})}
+	r := &Recorder{originX: originX, originY: originY, done: make(chan struct{}), names: make(chan nameQuery, 64)}
 	ready := make(chan error, 1)
+	go r.nameWorker()
 
 	activeMu.Lock()
 	active = r
@@ -302,6 +313,7 @@ func mouseProc(nCode int32, wParam uintptr, lParam uintptr) uintptr {
 				}
 				r.lastClick = now
 				r.add(model.Event{T: now, Type: "click", X: x, Y: y, Button: button})
+				r.askName(int(ms.Pt.X), int(ms.Pt.Y), now)
 			case wmMouseWheel:
 				delta := int(int16(ms.MouseData >> 16))
 				r.add(model.Event{T: now, Type: "scroll", X: x, Y: y, DY: delta / 120})
@@ -529,4 +541,46 @@ func Describe(ev []model.Event) string {
 		fmt.Fprintf(&b, "%s(%d,%d) ", e.Type, e.X, e.Y)
 	}
 	return strings.TrimSpace(b.String())
+}
+
+// askName queues a click for the accessibility tree. It never blocks: the hook
+// is on a thread with a deadline, and a slow answer is worth less than a hook
+// that keeps working.
+func (r *Recorder) askName(x, y int, t int64) {
+	if r.names == nil {
+		return
+	}
+	select {
+	case r.names <- nameQuery{x: x, y: y, t: t}:
+	default:
+	}
+}
+
+// nameWorker answers those questions and writes the answer onto the event.
+func (r *Recorder) nameWorker() {
+	window.InitCOMForAccessibility()
+	for {
+		select {
+		case <-r.done:
+			return
+		case q := <-r.names:
+			name, rect, ok := window.ControlAt(q.x, q.y)
+			if !ok {
+				continue
+			}
+			r.mu.Lock()
+			for i := len(r.ev) - 1; i >= 0; i-- {
+				if r.ev[i].T == q.t && r.ev[i].Type == "click" {
+					if name != "" {
+						r.ev[i].Name = name
+					}
+					if rect != [4]int{} {
+						r.ev[i].Rect = []int{rect[0] - r.originX, rect[1] - r.originY, rect[2], rect[3]}
+					}
+					break
+				}
+			}
+			r.mu.Unlock()
+		}
+	}
 }
