@@ -71,6 +71,12 @@ func cmdUI(args []string) {
 				}
 				fmt.Println("window: created, WebView2 initialised, page loaded")
 				if *prove {
+					// The page's own console, before anything is asked of it.
+					if err := window.WatchConsole(); err != nil {
+						fmt.Printf("window: could not watch the page's console: %v\n", err)
+					}
+				}
+				if *prove {
 					how, err := proveFlow(url, *dir, *ui)
 					if err != nil {
 						fmt.Printf("FAIL: %v\n", err)

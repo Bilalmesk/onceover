@@ -99,6 +99,11 @@ const (
 	wvGetSource     = 4
 	wvAddOnCreate   = 27
 	wvExecuteScript = 29
+	// ICoreWebView2
+	wvCallCDP            = 36
+	wvDevToolsReceiver   = 42
+	recvAddEvent         = 3
+	eventParameterAsJSON = 3
 
 	// ICoreWebView2Settings
 	setAreDefaultContextMenusEnabled = 3
@@ -234,6 +239,10 @@ var (
 	iidScriptDone = guidBytes("49511172-cc67-4bca-9923-137112f4c4cc")
 	// ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler.
 	iidAddScriptDone = guidBytes("b99369f3-9b11-47b5-bc6f-8e7895fcea17")
+	// ICoreWebView2DevToolsProtocolEventReceivedEventHandler and the handler
+	// for CallDevToolsProtocolMethod, both from WebView2.h.
+	iidDevToolsEvent    = guidBytes("e2fda4be-5456-406c-a261-3d452138362c")
+	iidCallCDPCompleted = guidBytes("5c4889f0-5ef6-4c5a-952c-d8f1b92d0574")
 )
 
 // guidBytes turns the text form into the 16 bytes Windows compares, in the
@@ -1232,4 +1241,70 @@ func PostClick(h uintptr, screenX, screenY int) error {
 		time.Sleep(60 * time.Millisecond)
 	}
 	return nil
+}
+
+// WatchConsole subscribes to the page's own log through the DevTools protocol
+// and prints every entry the renderer produces. A script that is refused, a
+// request that fails, an exception in a handler - all of it arrives here with
+// its text, which is the only channel that explains a page that renders but
+// does not run.
+func WatchConsole() error {
+	if webview == nil {
+		return errors.New("the window has no page to watch")
+	}
+	var rc unsafe.Pointer
+	name := utf16("Log.entryAdded")
+	if r := webview.call(wvDevToolsReceiver, uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(&rc))); r < 0 || rc == nil {
+		return fmt.Errorf("could not get the Log.entryAdded receiver: 0x%x", uint32(r))
+	}
+	recv := &comPtr{p: rc}
+	h := newHandler(iidDevToolsEvent, func(hr int32, args unsafe.Pointer) {
+		if args == nil {
+			return
+		}
+		a := &comPtr{p: args}
+		var p *uint16
+		if a.call(eventParameterAsJSON, uintptr(unsafe.Pointer(&p))) == 0 && p != nil {
+			fmt.Println("console: " + utf16String(p))
+		}
+	})
+	keepAlive(h)
+	var token uint64
+	if r := recv.call(recvAddEvent, uintptr(h.ptr()), uintptr(unsafe.Pointer(&token))); r < 0 {
+		return fmt.Errorf("could not subscribe to Log.entryAdded: 0x%x", uint32(r))
+	}
+	// The domain has to be turned on, or the receiver never fires.
+	if err := cdpCall("Log.enable", "{}"); err != nil {
+		return fmt.Errorf("Log.enable: %w", err)
+	}
+	if err := cdpCall("Runtime.enable", "{}"); err != nil {
+		fmt.Printf("window: Runtime.enable failed: %v\n", err)
+	}
+	return nil
+}
+
+// cdpCall asks the page's DevTools protocol to do something.
+func cdpCall(method, params string) error {
+	if webview == nil {
+		return errors.New("no page")
+	}
+	done := make(chan error, 1)
+	h := newHandler(iidCallCDPCompleted, func(hr int32, _ unsafe.Pointer) {
+		if hr < 0 {
+			done <- fmt.Errorf("0x%x", uint32(hr))
+			return
+		}
+		done <- nil
+	})
+	keepAlive(h)
+	m, p := utf16(method), utf16(params)
+	if r := webview.call(wvCallCDP, uintptr(unsafe.Pointer(m)), uintptr(unsafe.Pointer(p)), uintptr(h.ptr())); r < 0 {
+		return fmt.Errorf("CallDevToolsProtocolMethod: 0x%x", uint32(r))
+	}
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(5 * time.Second):
+		return errors.New("the page did not answer the protocol call")
+	}
 }

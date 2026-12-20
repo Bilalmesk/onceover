@@ -30,7 +30,7 @@ Everything runs on the machine. No account, no upload, no model, no key.
 | The app window (Win32 frame + WebView2) | **proven** | run 50563181308: the page loads in WebView2 with its own script running (`href`, `readyState`, body length and the Record button are read out of the page itself) |
 | The installer | **proven** | run 50544712732: install, launch from the installed copy, uninstall, with the shortcuts checked |
 | A build on Windows (clip, guide, walkthrough) | **proven** | run 50559870550: `finishing the clip` then `done`, clip 40662 bytes with the guide and the walkthrough beside it |
-| Record started by a real mouse click on the app's Record button | **unproven** | the click reaches the page's window and the page does not see it; the page's own click path is proved, the glass is not |
+| The page's script running inside the WebView2 window | **unproven** | the page loads and renders, the script is served with a 200 and the right type, and its first line never runs there; it does run in a browser. The Record button has no handler until this is fixed, so the click is downstream of it |
 | The page, in a real browser, on every push | **proven** | `scripts/pagecheck.mjs` in the linux job: the page loads, runs and reports where its Record button is |
 
 The Windows job in `.github/workflows/ci.yml` builds, vets, tests, records a real
