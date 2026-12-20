@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -69,9 +70,12 @@ const (
 	ctrlGetWebView   = 25
 
 	// ICoreWebView2
-	wvNavigate   = 5
-	wvAddNavDone = 15
-	wvSettings   = 3
+	wvNavigate      = 5
+	wvAddNavDone    = 15
+	wvSettings      = 3
+	wvGetSource     = 4
+	wvAddOnCreate   = 27
+	wvExecuteScript = 29
 
 	// ICoreWebView2Settings
 	setAreDefaultContextMenusEnabled = 3
@@ -92,6 +96,8 @@ const (
 	// is not the same thing: WebView2 may deliver that callback on a thread of
 	// its own, and a completion posted to a thread with no pump never arrives.
 	wmAppMakeController = 0x8000 + 2
+	// A script to run in the page, on the thread that owns the page.
+	wmAppEval = 0x8000 + 3
 )
 
 // Options describe the window.
@@ -101,8 +107,12 @@ type Options struct {
 	Width    int
 	Height   int
 	UserData string // WebView2 profile directory
-	Ready    chan<- error
-	OnClose  func()
+	// EarlyScript runs before any of the page's own scripts, on every
+	// navigation. It is the only place an error thrown by the page's first
+	// script can still be caught.
+	EarlyScript string
+	Ready       chan<- error
+	OnClose     func()
 }
 
 type rect struct{ Left, Top, Right, Bottom int32 }
@@ -195,6 +205,10 @@ var (
 	iidCtlDone = guidBytes("6c4819f3-c9b7-4260-8127-c9f5bde7f68c")
 	// ICoreWebView2NavigationCompletedEventHandler, from WebView2.h.
 	iidNavDone = guidBytes("d33a35bf-1c49-4f98-93ab-006e0533fe1c")
+	// ICoreWebView2ExecuteScriptCompletedHandler, from WebView2.h.
+	iidScriptDone = guidBytes("49511172-cc67-4bca-9923-137112f4c4cc")
+	// ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler.
+	iidAddScriptDone = guidBytes("b99369f3-9b11-47b5-bc6f-8e7895fcea17")
 )
 
 // guidBytes turns the text form into the 16 bytes Windows compares, in the
@@ -404,6 +418,9 @@ func wndProc(h uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 	case wmAppMakeController:
 		makeController()
 		return 0
+	case wmAppEval:
+		runEval()
+		return 0
 	case 0x0005: // WM_SIZE
 		if controller != nil {
 			resize()
@@ -579,7 +596,7 @@ func makeController() {
 				}
 			}
 			if loaded {
-				setStage("page loaded")
+				setStage("page loaded: " + pageSource())
 				signalReady(nil)
 				return
 			}
@@ -590,6 +607,19 @@ func makeController() {
 		if r := webview.call(wvAddNavDone, uintptr(navHandler.ptr()), uintptr(unsafe.Pointer(&navToken))); r < 0 {
 			signalReady(fmt.Errorf("AddNavigationCompleted: 0x%x", uint32(r)))
 			return
+		}
+		if currentOpts.EarlyScript != "" {
+			js := utf16(currentOpts.EarlyScript)
+			ah := newHandler(iidAddScriptDone, func(hr int32, _ unsafe.Pointer) {
+				if hr < 0 {
+					fmt.Printf("window: the early script was not installed: 0x%x\n", uint32(hr))
+				}
+			})
+			keepAlive(ah)
+			var scriptToken uint64
+			if r := webview.call(wvAddOnCreate, uintptr(unsafe.Pointer(js)), uintptr(ah.ptr()), uintptr(unsafe.Pointer(&scriptToken))); r < 0 {
+				fmt.Printf("window: AddScriptToExecuteOnDocumentCreated: 0x%x\n", uint32(r))
+			}
 		}
 		uri := utf16(currentOpts.URL)
 		if r := webview.call(wvNavigate, uintptr(unsafe.Pointer(uri))); r < 0 {
@@ -611,6 +641,98 @@ func makeController() {
 		return
 	}
 	go watchdog(25 * time.Second)
+}
+
+// pageSource is the url the page is actually showing, read from WebView2
+// rather than assumed from what was asked for.
+func pageSource() string {
+	if webview == nil {
+		return "(no page)"
+	}
+	var p *uint16
+	if r := webview.call(wvGetSource, uintptr(unsafe.Pointer(&p))); r < 0 || p == nil {
+		return "(unknown)"
+	}
+	return utf16String(p)
+}
+
+// evalRequest is one script run on the window's thread, where the WebView2
+// objects live, with its answer coming back to whoever asked.
+type evalRequest struct {
+	script string
+	out    chan evalResult
+}
+
+type evalResult struct {
+	text string
+	err  error
+}
+
+var evalQueue = make(chan evalRequest, 8)
+
+// keptAlive holds the handlers WebView2 still points at, so the garbage
+// collector cannot take one while it is waiting to be called.
+var (
+	keepMu        sync.Mutex
+	keepAliveList []*handler
+)
+
+func keepAlive(h *handler) {
+	keepMu.Lock()
+	keepAliveList = append(keepAliveList, h)
+	keepMu.Unlock()
+}
+
+// Eval asks the page a question and returns what it answered, as JSON. It is
+// how the app finds out what its own window is showing instead of waiting for
+// the page to volunteer it.
+func Eval(script string, timeout time.Duration) (string, error) {
+	req := evalRequest{script: script, out: make(chan evalResult, 1)}
+	select {
+	case evalQueue <- req:
+	default:
+		return "", errors.New("too many script requests in flight")
+	}
+	if hwnd == 0 {
+		return "", errors.New("no window")
+	}
+	if r, _, err := procPostMessage.Call(hwnd, wmAppEval, 0, 0); r == 0 {
+		return "", fmt.Errorf("could not ask the window to run a script: %v", err)
+	}
+	select {
+	case res := <-req.out:
+		return res.text, res.err
+	case <-time.After(timeout):
+		return "", fmt.Errorf("the page did not answer within %s", timeout)
+	}
+}
+
+// runEval is called on the window's thread, inside its message loop.
+func runEval() {
+	select {
+	case req := <-evalQueue:
+		if webview == nil {
+			req.out <- evalResult{"", errors.New("the window has no page")}
+			return
+		}
+		js := utf16(req.script)
+		h := newHandler(iidScriptDone, func(hr int32, arg unsafe.Pointer) {
+			if hr < 0 {
+				req.out <- evalResult{"", fmt.Errorf("the page's script failed: 0x%x", uint32(hr))}
+				return
+			}
+			out := ""
+			if arg != nil {
+				out = utf16String((*uint16)(arg))
+			}
+			req.out <- evalResult{out, nil}
+		})
+		keepAlive(h)
+		if r := webview.call(wvExecuteScript, uintptr(unsafe.Pointer(js)), uintptr(h.ptr())); r < 0 {
+			req.out <- evalResult{"", fmt.Errorf("ExecuteScript: 0x%x", uint32(r))}
+		}
+	default:
+	}
 }
 
 // watchdog names the fault that has no error code: a request that was accepted

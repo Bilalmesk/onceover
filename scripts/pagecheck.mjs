@@ -5,6 +5,10 @@
 // wherever a browser does.
 //
 //   node scripts/pagecheck.mjs "http://127.0.0.1:PORT/?token=..."
+//
+// It deliberately needs nothing but node and chrome: no devtools protocol, no
+// websocket, no packages. The page reports itself to the engine, so the engine
+// is where the answer is read from.
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -22,107 +26,74 @@ if (!token) {
   process.exit(2);
 }
 
-const port = 9000 + Math.floor(Math.random() * 900);
 const profile = mkdtempSync(join(tmpdir(), 'pagecheck-'));
 const chrome = spawn(process.env.CHROME || 'google-chrome', [
   '--headless=new', '--disable-gpu', '--no-sandbox', '--disable-dev-shm-usage',
-  '--no-first-run', '--no-default-browser-check',
+  '--no-first-run', '--no-default-browser-check', '--disable-extensions',
   '--window-size=1000,700',
-  `--remote-debugging-port=${port}`,
   `--user-data-dir=${profile}`,
   url,
-], { stdio: ['ignore', 'pipe', 'pipe'] });
+], { stdio: ['ignore', 'ignore', 'pipe'] });
 
 let chromeErr = '';
 chrome.stderr.on('data', (d) => { chromeErr += d.toString(); });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function targets() {
-  const r = await fetch(`http://127.0.0.1:${port}/json/list`);
-  return r.json();
+async function get(path) {
+  const r = await fetch(`${base}${path}?token=${encodeURIComponent(token)}`);
+  return { status: r.status, body: r.ok ? await r.json() : null };
+}
+
+// A temp directory that will not delete is not a failed check. Killing the
+// browser and deleting its profile in the same breath raced the browser's own
+// last writes and turned a PASS into a red job.
+async function cleanup() {
+  try { chrome.kill('SIGKILL'); } catch (_) { /* already gone */ }
+  // Wait for the browser to be gone before taking its profile away: deleting
+  // under a process still writing is what made this a red job on a green check.
+  await Promise.race([new Promise((r) => chrome.once('exit', r)), sleep(3000)]);
+  for (let i = 0; i < 6; i++) {
+    try { rmSync(profile, { recursive: true, force: true }); return; } catch (_) { await sleep(250); }
+  }
 }
 
 async function main() {
-  let page = null;
-  for (let i = 0; i < 60 && !page; i++) {
-    await sleep(250);
-    try {
-      const list = await targets();
-      page = list.find((t) => t.type === 'page' && t.url.startsWith('http://127.0.0.1'));
-    } catch (_) { /* chrome is still starting */ }
-  }
-  if (!page) throw new Error('the browser never opened the page\n' + chromeErr);
-
-  const problems = [];
-  const ws = new WebSocket(page.webSocketDebuggerUrl);
-  let id = 0;
-  const send = (method, params) => ws.send(JSON.stringify({ id: ++id, method, params: params || {} }));
-
-  await new Promise((resolve, reject) => {
-    ws.onopen = resolve;
-    ws.onerror = (e) => reject(new Error('devtools socket: ' + (e.message || 'failed')));
-  });
-  ws.onmessage = (m) => {
-    let msg;
-    try { msg = JSON.parse(m.data); } catch (_) { return; }
-    if (msg.method === 'Runtime.exceptionThrown') {
-      const d = msg.params.exceptionDetails || {};
-      problems.push('page exception: ' + (d.exception?.description || d.text || 'unknown'));
-    }
-    if (msg.method === 'Log.entryAdded' && msg.params.entry.level === 'error') {
-      problems.push('page log: ' + msg.params.entry.text + ' ' + (msg.params.entry.url || ''));
-    }
-    if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') {
-      problems.push('console.error: ' + msg.params.args.map((a) => a.value ?? a.description ?? '').join(' '));
-    }
-  };
-  send('Runtime.enable');
-  send('Log.enable');
-
-  // The page says where its button is; wait for it to say so.
   let pos = null;
-  for (let i = 0; i < 80 && !pos; i++) {
+  for (let i = 0; i < 60 && !pos; i++) {
     await sleep(250);
     try {
-      const r = await fetch(`${base}/api/uipos?token=${encodeURIComponent(token)}`);
-      if (r.ok) {
-        const p = await r.json();
-        if (p.w > 0 && p.h > 0) pos = p;
-      }
-    } catch (_) { /* the engine is still coming up */ }
+      const { status, body } = await get('/api/uipos');
+      if (status === 200 && body && body.w > 0 && body.h > 0) pos = body;
+    } catch (_) { /* the page has not run yet */ }
   }
 
-  // What the engine was asked for, so a failure names a missing asset instead
-  // of only saying that nothing arrived.
-  const log = await (await fetch(`${base}/api/log?token=${encodeURIComponent(token)}`)).json();
+  // What the page asked for, so a failure names a missing asset instead of
+  // only saying that nothing arrived.
+  let log = { requests: [], pageError: '' };
+  try { log = (await get('/api/log')).body || log; } catch (_) { /* nothing to report */ }
   const assets = (log.requests || []).filter((l) => !l.includes('/api/'));
 
   if (!pos) {
     console.error('FAIL: the page never said where its Record button is');
-    console.error('requests: ' + JSON.stringify(assets, null, 2));
-    if (log.pageError) console.error('page reported: ' + log.pageError);
-    for (const p of problems) console.error(p);
+    console.error('assets requested: ' + JSON.stringify(assets));
+    if (log.pageError) console.error('the page reported: ' + log.pageError);
+    if (chromeErr.trim()) console.error('browser said: ' + chromeErr.trim().split('\n').slice(-3).join(' | '));
     throw new Error('nothing was posted');
   }
 
   const inside = pos.x >= 0 && pos.y >= 0 && pos.x + pos.w <= 1000 && pos.y + pos.h <= 700;
   console.log(`PASS: the page said Record is at ${pos.x},${pos.y} ${pos.w}x${pos.h}` +
     (inside ? ' (inside a 1000x700 window)' : ' (outside the window - the click would miss)'));
-  if (problems.length) {
-    console.log('page warnings:');
-    for (const p of problems) console.log('  ' + p);
-  }
   console.log('assets served: ' + JSON.stringify(assets));
+  if (log.pageError) console.log('the page reported: ' + log.pageError);
   if (!inside) throw new Error('the button is not inside the window');
-  ws.close();
 }
 
 main()
-  .then(() => { chrome.kill('SIGKILL'); rmSync(profile, { recursive: true, force: true }); process.exit(0); })
-  .catch((e) => {
+  .then(async () => { await cleanup(); process.exit(0); })
+  .catch(async (e) => {
     console.error(String(e && e.message ? e.message : e));
-    chrome.kill('SIGKILL');
-    rmSync(profile, { recursive: true, force: true });
+    await cleanup();
     process.exit(1);
   });

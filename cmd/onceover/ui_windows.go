@@ -20,16 +20,16 @@ import (
 
 // cmdUI is the app: the engine on loopback, and a real window hosting it.
 //
-// --smoke is for CI: it opens the window, waits for WebView2 to report that it
-// navigated, prints what happened and exits. A hosted runner has no one to look
-// at the window, so the exit code is the evidence: zero only when the window
-// was created, WebView2 initialised and the page was navigated to.
+// --smoke is for CI: it opens the window, waits for the page to load, prints
+// what happened and exits. A hosted runner has no one to look at the window, so
+// the exit code is the evidence: zero only when the window was created, WebView2
+// initialised and the page actually loaded.
 //
-// --prove goes further, and it is the thing that matters: it clicks the
-// window's own Record button with a real mouse click on the glass, does a short
-// task, clicks Stop, waits for the window's own build, and checks that a clip,
-// a guide and a walkthrough came out. No command line is involved in any of it,
-// because that is how the app will be used.
+// --prove goes further, and it is the thing that matters: it asks the page
+// where its Record button is, clicks it with a real mouse click on the glass,
+// does a short task, clicks Stop, waits for the window's own build, and checks
+// that a clip, a guide and a walkthrough came out. No command line is involved
+// in any of it, because that is how the app will be used.
 func cmdUI(args []string) {
 	fs := flag.NewFlagSet("ui", flag.ExitOnError)
 	dir := fs.String("dir", "takes", "directory holding takes")
@@ -86,6 +86,7 @@ func cmdUI(args []string) {
 	err = window.Run(window.Options{
 		Title: "Onceover", URL: url,
 		Width: *width, Height: *height, UserData: profile, Ready: ready,
+		EarlyScript: earlyScript,
 	})
 	if err != nil {
 		fatal("window: " + err.Error())
@@ -95,8 +96,41 @@ func cmdUI(args []string) {
 	}
 }
 
+// earlyScript is installed by WebView2 before any of the page's own scripts
+// run, on every navigation. The page cannot be trusted to report its own death:
+// a script that fails to parse throws before anything of its own is listening,
+// and an unhandled promise rejection is invisible to window.onerror. This runs
+// first, so it hears both, and it says so to the engine.
+const earlyScript = `
+(function () {
+  function token() {
+    try { return new URLSearchParams(location.search).get('token') || ''; } catch (e) { return ''; }
+  }
+  function post(kind, msg) {
+    try {
+      var t = token();
+      if (!t) return;
+      fetch('/api/uierr?token=' + encodeURIComponent(t), {
+        method: 'POST', body: kind + ': ' + String(msg)
+      }).catch(function () {});
+    } catch (e) {}
+  }
+  window.addEventListener('error', function (e) {
+    post('error', (e.message || 'error') + ' at ' + (e.filename || '') + ':' + (e.lineno || 0));
+  });
+  window.addEventListener('unhandledrejection', function (e) {
+    post('rejection', (e.reason && e.reason.message) || e.reason);
+  });
+  var ce = console.error;
+  console.error = function () {
+    try { post('console.error', Array.prototype.join.call(arguments, ' ')); } catch (e) {}
+    if (ce) ce.apply(console, arguments);
+  };
+})();
+`
+
 // proveFlow drives the app the way a person would: one real mouse click on the
-// Record button the page has said where it is, a short task, one more click to
+// Record button the page has told us about, a short task, one more click to
 // stop, then the window's own build. It reports what it saw at each step so a
 // failure names the step rather than the last one that was attempted.
 func proveFlow(url, dir string) error {
@@ -113,62 +147,52 @@ func proveFlow(url, dir string) error {
 		return errors.New("the engine's url has no token")
 	}
 
-	// First, what the engine actually serves. If the page or its script is not
-	// there, that is the failure, and saying it now beats waiting forty seconds
-	// for a rectangle that cannot come.
-	for _, path := range []string{"/", "/ui/live.js"} {
-		_, code, err := apiGet(base, tok, path)
+	// Ask the page what it is, rather than waiting for it to volunteer
+	// anything. Three facts settle what a silent page cannot: where it thinks
+	// it is, whether it has a body, and whether the button exists.
+	for _, q := range []struct{ name, js string }{
+		{"href", "location.href"},
+		{"readyState", "document.readyState"},
+		{"bodyLength", "document.body ? document.body.innerHTML.length : -1"},
+		{"recordButton", "!!document.querySelector('.rec')"},
+		{"scripts", "document.scripts ? document.scripts.length : -1"},
+	} {
+		out, err := window.Eval(q.js, 5*time.Second)
 		if err != nil {
-			fmt.Printf("prove: GET %s failed: %v\n", path, err)
+			fmt.Printf("prove: page %s: no answer (%v)\n", q.name, err)
 			continue
 		}
-		fmt.Printf("prove: GET %s -> %d\n", path, code)
-		if code != 200 {
-			dumpEngineLog(base, tok)
-			return fmt.Errorf("the window's engine does not serve %s (status %d)", path, code)
-		}
+		fmt.Printf("prove: page %s = %s\n", q.name, out)
 	}
 
-	// The page reports where its button is as soon as it can; give it a moment
-	// and say so plainly if it never does.
-	var pos uiPos
-	found := false
-	deadline := time.Now().Add(40 * time.Second)
-	for time.Now().Before(deadline) {
-		p, code, err := apiGet(base, tok, "/api/uipos")
-		if err == nil && code == 200 {
-			var raw struct{ X, Y, W, H float64 }
-			if json.Unmarshal(p, &raw) == nil && raw.W > 0 && raw.H > 0 {
-				pos = uiPos{raw.X, raw.Y, raw.W, raw.H}
-				found = true
-				break
+	pos, err := rectFromPage()
+	if err != nil {
+		// The page's own reports are the fallback: the app posts its button's
+		// rectangle, and that may arrive a moment after the load.
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) && pos == nil {
+			if p, code, err := apiGet(base, tok, "/api/uipos"); err == nil && code == 200 {
+				var raw struct{ X, Y, W, H float64 }
+				if json.Unmarshal(p, &raw) == nil && raw.W > 0 && raw.H > 0 {
+					pos = &uiPos{raw.X, raw.Y, raw.W, raw.H}
+				}
+			}
+			if pos == nil {
+				time.Sleep(500 * time.Millisecond)
 			}
 		}
-		time.Sleep(500 * time.Millisecond)
-	}
-	if !found {
-		dumpEngineLog(base, tok)
-		return errors.New("the page never said where its Record button is, so nothing was clicked")
+		if pos == nil {
+			dumpEngineLog(base, tok)
+			return fmt.Errorf("nothing could find the Record button: %v", err)
+		}
 	}
 	fmt.Printf("prove: the page puts Record at %.0f,%.0f (%.0fx%.0f)\n", pos.X, pos.Y, pos.W, pos.H)
-	if b, code, err := apiGet(base, tok, "/api/log"); err == nil && code == 200 {
-		var l struct {
-			Requests []string `json:"requests"`
-		}
-		if json.Unmarshal(b, &l) == nil {
-			fmt.Printf("prove: the page asked for %d things: %v\n", len(l.Requests), l.Requests)
-		}
-	}
 
 	clickRecord := func() error {
 		// Ask again each time: the button widens when it says Stop 12s, and a
 		// click placed from the old rectangle would land beside it.
-		p, code, err := apiGet(base, tok, "/api/uipos")
-		if err == nil && code == 200 {
-			var raw struct{ X, Y, W, H float64 }
-			if json.Unmarshal(p, &raw) == nil && raw.W > 0 {
-				pos = uiPos{raw.X, raw.Y, raw.W, raw.H}
-			}
+		if p, err := rectFromPage(); err == nil {
+			pos = p
 		}
 		ox, oy, scale, ok := window.ClientOrigin()
 		if !ok {
@@ -280,6 +304,35 @@ func proveFlow(url, dir string) error {
 	fmt.Printf("prove: take %s: clip %d bytes, guide %d bytes (%d steps), walkthrough %d bytes\n",
 		take, clip, guide, steps, demo)
 	return nil
+}
+
+// rectFromPage asks the page where its Record button is, in its own pixels.
+func rectFromPage() (*uiPos, error) {
+	const js = `(function () {
+  var el = document.querySelector('.rec');
+  if (!el) return '';
+  var b = el.getBoundingClientRect();
+  return JSON.stringify({x: b.x, y: b.y, w: b.width, h: b.height});
+})()`
+	out, err := window.Eval(js, 5*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	var inner string
+	if json.Unmarshal([]byte(out), &inner) != nil {
+		inner = strings.Trim(out, `"`)
+	}
+	if inner == "" {
+		return nil, errors.New("the page has no Record button")
+	}
+	var p struct{ X, Y, W, H float64 }
+	if err := json.Unmarshal([]byte(inner), &p); err != nil {
+		return nil, fmt.Errorf("the page's answer was not a rectangle: %s", inner)
+	}
+	if p.W <= 0 || p.H <= 0 {
+		return nil, errors.New("the page's Record button has no size")
+	}
+	return &uiPos{p.X, p.Y, p.W, p.H}, nil
 }
 
 type uiPos struct{ X, Y, W, H float64 }
