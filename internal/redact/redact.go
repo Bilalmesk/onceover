@@ -22,7 +22,7 @@ type Span struct {
 // Spans derives the redactions from the event stream.
 func Spans(evs []model.Event) []Span {
 	var out []Span
-	for _, e := range evs {
+	for i, e := range evs {
 		if e.Type != "type" || !e.Sens {
 			continue
 		}
@@ -45,13 +45,26 @@ func Spans(evs []model.Event) []Span {
 		if e.Start != 0 && e.Start < start {
 			start = e.Start
 		}
-		end := float64(0)
-		if whole {
-			// A whole-frame blur runs for the moment of the typing and a beat
-			// after it, not to the end of the take: the field is unknown, so
-			// there is nothing to keep blurred afterwards, and hiding the rest
-			// of the video would trade a leak for a clip nobody can watch.
+		// How long to hide it depends on why it was withheld, not on whether a
+		// rectangle came with it.
+		var end float64
+		switch e.SensWhy {
+		case "password":
+			// The application masks the value itself once the typing stops, so
+			// only the frames where the keystrokes are visible need covering:
+			// the run, and a beat after it.
 			end = float64(e.T) + 1500
+		default:
+			// "no-control", "no-answer" and anything unstated: where the text
+			// went is unknown, and if it went somewhere visible it stays
+			// visible. So it is hidden until the screen changes - the next
+			// click - or to the end of the take when nothing follows.
+			for _, n := range evs[i+1:] {
+				if n.Type == "click" {
+					end = float64(n.T)
+					break
+				}
+			}
 		}
 		out = append(out, Span{Start: float64(start), End: end, Rect: r, Whole: whole})
 	}

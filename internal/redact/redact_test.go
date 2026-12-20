@@ -27,10 +27,10 @@ func TestAWithheldRunWithoutAFieldHidesTheWholeFrameFromItsStart(t *testing.T) {
 	if spans[0].Start != 2000 {
 		t.Fatalf("the span starts at %.0f, wanted the run's first keystroke at 2000", spans[0].Start)
 	}
-	// And it ends: a whole-frame blur that never stops hides the rest of the
-	// video, which is a different way of losing the take.
-	if spans[0].End <= 5000 || spans[0].End > 7000 {
-		t.Fatalf("the whole-frame span ends at %.0f, wanted just after the run at 5000", spans[0].End)
+	// And it runs to the end of the take when nothing follows: the text is
+	// somewhere on screen and we do not know where, so it stays hidden.
+	if spans[0].End != 0 {
+		t.Fatalf("a withheld run with nothing after it ends at %.0f, wanted the end of the take", spans[0].End)
 	}
 }
 
@@ -45,5 +45,26 @@ func TestARunWithAFieldBlursTheField(t *testing.T) {
 	}
 	if want := image.Rect(10, 20, 110, 50); spans[0].Rect != want {
 		t.Fatalf("the blur covers %v, wanted %v", spans[0].Rect, want)
+	}
+	// A password field masks its own value once the typing stops, so the blur
+	// covers the run and a beat after it, not the rest of the video.
+	if spans[0].End != 6500 {
+		t.Fatalf("the password span ends at %.0f, wanted 1500ms after the last keystroke", spans[0].End)
+	}
+}
+
+// A run withheld because nothing named its control is hidden until the screen
+// changes: the text is somewhere visible and stays there.
+func TestAWithheldRunIsHiddenUntilTheNextClick(t *testing.T) {
+	evs := []model.Event{
+		{Type: "type", T: 5000, Start: 2000, Sens: true, SensWhy: "no-control"},
+		{Type: "click", T: 9000, X: 10, Y: 10},
+	}
+	spans := Spans(evs)
+	if len(spans) != 1 || spans[0].End != 9000 {
+		t.Fatalf("the span ends at %+v, wanted the next click at 9000", spans)
+	}
+	if !spans[0].Whole {
+		t.Fatal("a run with no field does not hide the whole frame")
 	}
 }
