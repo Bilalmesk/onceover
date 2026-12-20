@@ -108,7 +108,6 @@ func checkLeftEdge(dir string, region [4]int, found bool, width int) ([4]int, st
 	if !found || region[2] <= 0 {
 		return region, ""
 	}
-	asked := region
 	if region[0] < 2 {
 		// A maximised window has no column outside it. Saying so is the honest
 		// answer; passing by default would make the check worthless on the
@@ -119,23 +118,16 @@ func checkLeftEdge(dir string, region [4]int, found bool, width int) ([4]int, st
 	if err != nil {
 		return region, logline.EdgeUnknown(err)
 	}
-	moved := 0
-	// The desktop is the edge when the column outside it matches it, or when
-	// the column is a picture rather than a border: a window's edge is one
-	// colour down its height, and wallpaper is many. Either test alone is
-	// weak - a rounded corner makes the first a coin toss - so both are used
-	// and both are printed.
-	for (percent >= 90 || distinct > 24) && moved < 6 && region[2] > 320 {
-		region[0] += 2
-		region[2] -= 2
-		moved += 2
-		p, d, a, err := capture.LeftEdge(dir, region, width)
-		if err != nil {
-			return region, logline.EdgeUnknown(err)
-		}
-		percent, distinct, away = p, d, a
-	}
-	return region, logline.Edge(asked, region, moved, percent, distinct, away)
+	// It measures and reports; it does not move the cut. It used to, on the
+	// theory that a column with many colours was wallpaper rather than a
+	// window's border - and a real take showed the theory is wrong: the window's
+	// own left edge at 47,40 had 28 colours down it, because a window's edge is
+	// anti-aliased and rounded, not a flat line. Moving the cut on that reading
+	// took six pixels off the window and failed the build's own rule that a cut
+	// loses at most two pixels a side. So the numbers are printed and the crop
+	// stays where the window is until the numbers say something they can be
+	// trusted on.
+	return region, logline.Edge(region, region, 0, percent, distinct, away)
 }
 
 // targetTitle is the window the person spent the take in: the title that was in
