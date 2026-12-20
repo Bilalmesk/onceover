@@ -675,6 +675,53 @@ func HTML(p *project.Project, steps []Step, o Options, outPath string) error {
 	return os.WriteFile(outPath, []byte(b.String()), 0o644)
 }
 
+// Markdown is the export a person pastes into the place their team already
+// writes: a wiki, a repo, a ticket. The pictures sit beside it in guide/, so
+// the links are relative and the whole folder can be moved in one piece; a
+// base64 image inside Markdown is unreadable as text and unusable as a file.
+func Markdown(p *project.Project, steps []Step, o Options, outPath string) error {
+	o.defaults()
+	when := ""
+	if p.Take.Start > 0 {
+		when = time.Unix(0, p.Take.Start*int64(time.Millisecond)).Local().Format("2 January 2006")
+	}
+	var b strings.Builder
+	b.WriteString("# " + mdText(o.Title) + "\n\n")
+	meta := strconv.Itoa(len(steps)) + " steps"
+	if when != "" {
+		meta += " · " + when
+	}
+	b.WriteString(meta + "\n\n")
+	if clipExists(p) {
+		b.WriteString("[Watch the clip](clip.mp4)\n\n")
+	}
+	for _, s := range steps {
+		b.WriteString(strconv.Itoa(s.N) + ". **" + mdText(s.Title) + "**\n")
+		if s.Detail != "" {
+			b.WriteString("\n   " + mdText(s.Detail) + "\n")
+		}
+		b.WriteString("\n   ![Step " + strconv.Itoa(s.N) + "](" + mdURL("guide/"+s.Image) + ")\n\n")
+	}
+	b.WriteString("Recorded once with Onceover, and written automatically.\n")
+	return os.WriteFile(outPath, []byte(b.String()), 0o644)
+}
+
+// mdText escapes what Markdown would otherwise read as markup, so a step called
+// "Type *Acme*" is a name and not emphasis. Newlines inside a title become
+// spaces: a list item is one line.
+func mdText(s string) string {
+	r := strings.NewReplacer("\\", "\\\\", "`", "\\`", "*", "\\*", "_", "\\_",
+		"[", "\\[", "]", "\\]", "<", "&lt;", ">", "&gt;", "\n", " ", "\r", " ")
+	return r.Replace(s)
+}
+
+// mdURL keeps a link working when a path holds a space or a bracket, which a
+// take name can.
+func mdURL(s string) string {
+	r := strings.NewReplacer(" ", "%20", "(", "%28", ")", "%29", "<", "%3C", ">", "%3E")
+	return r.Replace(s)
+}
+
 func clipExists(p *project.Project) bool {
 	_, err := os.Stat(p.Out("clip.mp4"))
 	return err == nil

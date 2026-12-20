@@ -12,6 +12,7 @@ leaving your machine.
 
 - **A video of the steps.** One still shot of what you touched, captioned with its number and name, the whole window for a beat between steps, and the waiting cut out. It holds still while you work and moves only when it travels: 86% of its frames are still, and the build fails if that drops under 70%.
 - **A guide.** One step per action, each with a screenshot cropped to the control, the control outlined, and a line of text read off the screen.
+- **A Markdown copy of that guide.** The same steps as text, with the screenshots beside it in `guide/`, for the wiki or the repo where the team already writes.
 - **A walkthrough.** The same steps as a clickable page, where clicking the highlighted control moves to the next step and can play that moment of the video.
 
 Everything runs on the machine: no account, no upload, no model, no key. The only thing it needs is `ffmpeg` beside it.

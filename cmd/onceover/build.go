@@ -180,6 +180,11 @@ func buildTake(dir string, o buildOptions) (int, error) {
 		if err := guide.HTML(p, steps, guide.Options{RTL: o.RTL, Title: o.Title, AppName: o.App}, p.Out("guide.html")); err != nil {
 			return 0, fmt.Errorf("guide html: %w", err)
 		}
+		// The same steps as text, for the place a person already writes: the
+		// pictures stay in guide/ beside it, so the folder moves in one piece.
+		if err := guide.Markdown(p, steps, guide.Options{Title: o.Title}, p.Out("guide.md")); err != nil {
+			return 0, fmt.Errorf("guide markdown: %w", err)
+		}
 	}
 	if o.Only == "" || o.Only == "demo" {
 		o.report("writing the walkthrough", 0, 0)
