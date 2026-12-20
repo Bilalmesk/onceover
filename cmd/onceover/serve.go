@@ -267,6 +267,8 @@ type takeRow struct {
 	Clip     bool    `json:"clip"`
 	Guide    bool    `json:"guide"`
 	Demo     bool    `json:"demo"`
+	Md       bool    `json:"md"`
+	Gif      bool    `json:"gif"`
 	Steps    int     `json:"steps"`
 	Modified int64   `json:"modified"` // unix ms, so the window can show the newest
 }
@@ -294,6 +296,8 @@ func listTakes(root string) ([]takeRow, error) {
 			Clip:    exists(p.Out("clip.mp4")),
 			Guide:   exists(p.Out("guide.html")),
 			Demo:    exists(p.Out("demo.html")),
+			Md:      exists(p.Out("guide.md")),
+			Gif:     exists(p.Out("preview.gif")),
 		}
 		if st, err := os.Stat(filepath.Join(root, e.Name(), "take.json")); err == nil {
 			row.Modified = st.ModTime().UnixMilli()
