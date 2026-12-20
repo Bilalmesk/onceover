@@ -119,3 +119,26 @@ than left hanging.
 The CI step polls the same status and prints every line, and on failure it
 prints the engine's own log before failing, so the next run says where the build
 stopped instead of reporting a missing file.
+
+## A clip is about one window, and only its opening is enforced
+
+A clip may only ever contain the take's own window. The opening is now enforced:
+the clip starts at the first frame where that window is frontmost, taken from the
+take's focus events, and the cut is printed with the window's name and the
+milliseconds removed (`clip: the window is "Untitled - Notepad" from 3.0s; 0 ms
+before it was cut`). This was not always true. A Windows run on 20 December
+produced a clip whose first 50 of 107 frames were the runner's own PowerShell
+console, because the clip started from arithmetic rather than from what was in
+front.
+
+**The middle is not enforced.** If a person switches to another window while
+recording - an inbox, a chat, a browser - and comes back, those frames are in
+the clip. The product's promise is that a clip is about the task, and this is a
+case where it is not.
+
+The shape of the fix, when it is done: frames in which the take's window is not
+frontmost are masked or cut, using the same focus events the opening already
+uses, and the number of frames removed from the middle is printed next to the
+count removed from the start. Masking and cutting are different products - a cut
+joins two moments that were not adjacent, a mask shows that something was taken
+out - so the choice is a decision, not an implementation detail.
