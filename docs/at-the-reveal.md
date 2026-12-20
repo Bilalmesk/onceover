@@ -4,8 +4,8 @@ The list the reveal needs: what a person will notice is missing, said out loud
 before he finds it. Kept in the repository so it moves with the code, and short
 enough to read out.
 
-Last updated: the commit that themes the guide inside the window and puts the
-mark on the shortcuts.
+Last updated: the commit that makes the clip the window's own size and opens it
+on the whole window.
 
 ## Language
 
@@ -46,6 +46,16 @@ mark on the shortcuts.
   key's own character: letters, digits, space and common punctuation. A layout
   that is not the default one is only as good as that fallback, so an Arabic or
   French keyboard's accented characters are not guaranteed in a step title yet.
+
+## The clip
+
+- **The clip is the window's own size.** A 686x492 window makes a 746x552 clip:
+  the capture at its own pixels with a 30px margin. Nothing is upscaled to fill
+  a bigger frame, so a small window makes a small clip, and a window larger than
+  1080p is scaled down to fit one.
+- **The camera moves by itself.** It opens on the whole window, pushes in on the
+  clicks and pulls back between them, and it glides rather than cuts. Anyone who
+  wants a still of a moment has the step pictures in the guide.
 
 ## The app around it
 
