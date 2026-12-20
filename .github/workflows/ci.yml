@@ -92,6 +92,8 @@ jobs:
       - name: real capture and real input
         shell: pwsh
         run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
           go build -o onceover.exe ./cmd/onceover
           if (-not (Test-Path onceover.exe)) { throw "no binary" }
           .\onceover.exe selftest --dir selftest --seconds 2
@@ -107,6 +109,8 @@ jobs:
       - name: window smoke test
         shell: pwsh
         run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
           .\onceover.exe ui --dir takes --ui ui --smoke 3
           if ($LASTEXITCODE -ne 0) { throw "window smoke test exited $LASTEXITCODE" }
 
@@ -125,6 +129,8 @@ jobs:
       - name: install, run, uninstall
         shell: pwsh
         run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
           $target = Join-Path $env:LOCALAPPDATA "Programs\Onceover"
           .\Onceover-Setup.exe --silent
           if ($LASTEXITCODE -ne 0) { throw "installer exited $LASTEXITCODE" }
@@ -177,6 +183,8 @@ jobs:
       - name: record and build through the engine
         shell: pwsh
         run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
           $log = Join-Path $PWD "serve.log"
           $p = Start-Process -FilePath ".\onceover.exe" -ArgumentList "serve --dir takes --ui ui" -PassThru -RedirectStandardOutput $log
           $url = $null
@@ -239,6 +247,14 @@ jobs:
       - name: record from the installed window
         shell: pwsh
         run: |
+          # Two settings, for the same reason: a value of the wrong shape has to
+          # stop the step where it was made, not three lines later on its own
+          # arithmetic. This script has now died three times on checks that had
+          # never run - a log nobody wrote, a path read from another directory,
+          # and a frame count that was an array - and every one of them would
+          # have stopped closer to its cause with these two lines.
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
           $target = Join-Path $env:LOCALAPPDATA "Programs\Onceover"
           # A copy of the app left running from an earlier step owns windows on
           # this desktop, and a click aimed at our point lands in its window
@@ -247,7 +263,11 @@ jobs:
             $procs = Get-Process $name -ErrorAction SilentlyContinue
             if (-not $procs) { Write-Host "no $name process before the window proof"; continue }
             foreach ($p in $procs) {
-              Write-Host "before the window proof: $name pid $($p.Id), window 0x$('{0:x}' -f $p.MainWindowHandle), started $($p.StartTime)"
+              # A process can exit between the listing and this line, and a
+              # thrown property read here would hide the window proof behind a
+              # diagnostics message.
+              $started = try { $p.StartTime.ToString() } catch { "already gone" }
+              Write-Host "before the window proof: $name pid $($p.Id), window 0x$('{0:x}' -f $p.MainWindowHandle), started $started"
             }
             $procs | Stop-Process -Force -ErrorAction SilentlyContinue
           }
@@ -347,10 +367,14 @@ jobs:
           if (-not $card) { throw "the build did not say where the card is" }
           $cw = $card.Groups[3].Value; $ch = $card.Groups[4].Value
           $cx = $card.Groups[5].Value; $cy = $card.Groups[6].Value
+          # Always an array, even when there is no match: a scalar that is
+          # sometimes $null and sometimes a MatchCollection is the same bug as a
+          # frame count that is sometimes an array.
           function YAvg($file, $vf) {
-            $o = & ffmpeg -v error -i $file -frames:v 1 -vf $vf -f null - 2>&1
-            $m = ($o | Select-String 'YAVG=([0-9.]+)').Matches
+            $o = @(& ffmpeg -v error -i $file -frames:v 1 -vf $vf -f null - 2>&1)
+            $m = @(($o | Select-String 'YAVG=([0-9.]+)').Matches)
             if ($m.Count -gt 0) { return [double]$m[0].Groups[1].Value }
+            Write-Host "no brightness in ffmpeg's answer: $($o -join ' | ')"
             return $null
           }
           $clipY = YAvg (Join-Path $out "clip.mp4") "crop=${cw}:${ch}:${cx}:${cy},signalstats,metadata=print:file=-"
@@ -371,13 +395,19 @@ jobs:
           # The clip is the window's own shape, not a 16:9 frame with bars: the
           # card plus its margin, and nothing else. A 686x492 window inside a
           # 1600x900 frame is a third of the picture thrown away.
-          $size = & ffprobe -v error -select_streams v:0 -count_frames -show_entries stream=width,height,nb_read_frames -of csv=p=0 (Join-Path $out "clip.mp4")
-          if ($LASTEXITCODE -ne 0 -or -not $size) { throw "could not read the clip's own size" }
-          $parts = ($size -split ',')
-          $clipW = [int]$parts[0]; $clipH = [int]$parts[1]
-          $frames = 0
-          if ($parts.Count -gt 2) { $frames = [int]$parts[2] }
-          if ($frames -le 0) { throw "the clip reports $($parts[2]) frames, so it cannot be sampled" }
+          # One line, three numbers, cast where they are read. ffprobe can print
+          # more than one line, and a variable that is sometimes an array and
+          # sometimes a number is how this check died on its own arithmetic the
+          # first time it ran: `$frames - 1` on an Object[].
+          $probe = @(& ffprobe -v error -select_streams v:0 -count_frames -show_entries stream=width,height,nb_read_frames -of csv=p=0 (Join-Path $out "clip.mp4") 2>&1)
+          $line = ""
+          foreach ($l in $probe) { if ("$l" -match '^\d+,\d+,\d+$') { $line = "$l"; break } }
+          if (-not $line) {
+            throw "ffprobe gave no width,height,frames line (exit $LASTEXITCODE): $($probe -join ' | ')"
+          }
+          $nums = @($line.Split(',') | ForEach-Object { [int]$_ })
+          [int]$clipW = $nums[0]; [int]$clipH = $nums[1]; [int]$frames = $nums[2]
+          if ($frames -le 0) { throw "the clip reports $frames frames from '$line', so it cannot be sampled" }
           Write-Host "the clip is ${clipW}x${clipH} around a ${cw}x${ch} card"
           if ($clipW -ne ([int]$cw + 60) -or $clipH -ne ([int]$ch + 60)) {
             throw "the clip is ${clipW}x${clipH}, which is not the ${cw}x${ch} card with its 30px margin"
@@ -393,9 +423,10 @@ jobs:
           # was a sheet that made the last clip look like pieces.)
           function SurroundY($file, $n, $cx, $cy, $cw, $ch) {
             $vf = "select='eq(n\,$n)',drawbox=x=${cx}:y=${cy}:w=${cw}:h=${ch}:color=black:t=fill,signalstats,metadata=print:file=-"
-            $o = & ffmpeg -v error -i $file -vf $vf -frames:v 1 -f null - 2>&1
-            $m = ($o | Select-String 'YAVG=([0-9.]+)').Matches
+            $o = @(& ffmpeg -v error -i $file -vf $vf -frames:v 1 -f null - 2>&1)
+            $m = @(($o | Select-String 'YAVG=([0-9.]+)').Matches)
             if ($m.Count -gt 0) { return [double]$m[0].Groups[1].Value }
+            Write-Host "no brightness in ffmpeg's answer: $($o -join ' | ')"
             return $null
           }
           $samples = @(0, [int]($frames / 2), $frames - 1) | Select-Object -Unique
