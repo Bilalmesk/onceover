@@ -137,6 +137,153 @@
     }
   }
 
+  // The step list is the person's to change: their words, their order, and
+  // which steps belong. The frames are the take's, because they happened once,
+  // so nothing here moves a moment in the recording - it changes what the clip,
+  // the guide and the walkthrough say about it.
+  let stepRows = [];
+  let currentTake = null;
+  let stepsChanged = false;
+
+  function renderSteps(rows) {
+    stepRows = rows.map((s) => Object.assign({}, s));
+    stepsChanged = false;
+    drawSteps();
+  }
+
+  function drawSteps() {
+    const list = $('.steps');
+    if (!list) return;
+    if (!stepRows.length) {
+      list.innerHTML = '';
+      return;
+    }
+    list.innerHTML = stepRows.map((s, i) => `
+      <li data-i="${i}">
+        <span class="n">${i + 1}</span>
+        <div class="edit">
+          <div class="t" contenteditable="plaintext-only" role="textbox" aria-label="${esc(tr('stepName'))}">${esc(s.title || '')}</div>
+          <div class="d" contenteditable="plaintext-only" role="textbox" data-ph="${esc(tr('stepDetail'))}" aria-label="${esc(tr('stepDetail'))}">${esc(s.detail || '')}</div>
+        </div>
+        <span class="acts">
+          <button class="up"${i === 0 ? ' disabled' : ''} title="${esc(tr('moveUp'))}" aria-label="${esc(tr('moveUp'))}">&#8593;</button>
+          <button class="down"${i === stepRows.length - 1 ? ' disabled' : ''} title="${esc(tr('moveDown'))}" aria-label="${esc(tr('moveDown'))}">&#8595;</button>
+          <button class="del" title="${esc(tr('removeStep'))}" aria-label="${esc(tr('removeStep'))}">&times;</button>
+        </span>
+      </li>`).join('');
+    const save = $('#saveSteps');
+    if (save) save.disabled = !stepsChanged;
+    setText('stepsNote', stepsChanged ? tr('stepsChanged') : '');
+  }
+
+  function wireSteps() {
+    const list = $('.steps');
+    if (!list) return;
+    list.addEventListener('input', (ev) => {
+      const li = ev.target.closest('li');
+      if (!li) return;
+      const i = Number(li.dataset.i);
+      if (!stepRows[i]) return;
+      if (ev.target.classList.contains('t')) stepRows[i].title = ev.target.textContent;
+      else if (ev.target.classList.contains('d')) stepRows[i].detail = ev.target.textContent;
+      else return;
+      stepsChanged = true;
+      const save = $('#saveSteps');
+      if (save) save.disabled = false;
+      setText('stepsNote', tr('stepsChanged'));
+    });
+    list.addEventListener('click', (ev) => {
+      const li = ev.target.closest('li');
+      if (!li) return;
+      const i = Number(li.dataset.i);
+      if (ev.target.classList.contains('up') && i > 0) {
+        const a = stepRows[i - 1];
+        stepRows[i - 1] = stepRows[i];
+        stepRows[i] = a;
+      } else if (ev.target.classList.contains('down') && i < stepRows.length - 1) {
+        const a = stepRows[i + 1];
+        stepRows[i + 1] = stepRows[i];
+        stepRows[i] = a;
+      } else if (ev.target.classList.contains('del')) {
+        stepRows.splice(i, 1);
+      } else {
+        return;
+      }
+      stepsChanged = true;
+      drawSteps();
+    });
+    const save = $('#saveSteps');
+    if (save) save.addEventListener('click', saveSteps);
+  }
+
+  // Saving sends the person's list and the engine rebuilds all three outputs
+  // from it. A step with no name is refused here with the row named, so a
+  // nameless step never becomes a caption with nothing in it.
+  async function saveSteps() {
+    if (!currentTake || !stepsChanged) return;
+    const rows = stepRows.map((s, i) => ({
+      n: i + 1,
+      title: String(s.title || '').trim(),
+      detail: String(s.detail || '').trim(),
+      out_ms: s.out_ms || 0,
+      image: s.image || '',
+      t: s.t,
+      kind: s.kind || '',
+      click: s.click || [0, 0],
+      control: s.control || [0, 0, 0, 0]
+    }));
+    for (let i = 0; i < rows.length; i++) {
+      if (!rows[i].title) {
+        setText('stepsNote', tr('stepNeedsName').replace('{n}', String(i + 1)));
+        return;
+      }
+    }
+    if (!rows.length) {
+      setText('stepsNote', tr('stepNeedsOne'));
+      return;
+    }
+    setText('stepsNote', tr('savingSteps'));
+    const save = $('#saveSteps');
+    if (save) save.disabled = true;
+    try {
+      const r = await fetch('/api/steps?take=' + encodeURIComponent(currentTake.name) + '&token=' + encodeURIComponent(token), {
+        method: 'POST',
+        body: JSON.stringify({steps: rows})
+      });
+      if (!r.ok) throw new Error((await r.text()).trim());
+      stepsChanged = false;
+      await waitForBuild();
+      setText('stepsNote', tr('stepsSaved'));
+      reportProblem('steps', 'saved ' + rows.length);
+    } catch (e) {
+      reportProblem('save steps', e);
+      setText('stepsNote', String(e.message || e));
+    }
+  }
+
+  // The page check drives the panel the way a person would - rename, move,
+  // delete - and says what the list looked like afterwards. It runs only when
+  // asked, so an ordinary window never edits itself.
+  function panelCheck() {
+    if (!/[?&]panelcheck=1/.test(location.search) || !stepRows.length) return;
+    const before = stepRows.length;
+    const first = stepRows[0] && stepRows[0].title;
+    const lastWas = stepRows[stepRows.length - 1] && stepRows[stepRows.length - 1].title;
+    const nameIt = $('.steps li[data-i="0"] .t');
+    if (nameIt) {
+      nameIt.textContent = 'Renamed by the page check';
+      nameIt.dispatchEvent(new Event('input', {bubbles: true}));
+    }
+    const down = $('.steps li[data-i="0"] button.down');
+    if (down) down.click();
+    const del = $('.steps li[data-i="' + (stepRows.length - 1) + '"] button.del');
+    if (del) del.click();
+    const now = stepRows.map((s) => s.title);
+    reportProblem('steps', 'panel before=' + before + ' after=' + stepRows.length +
+      ' was=' + JSON.stringify(first || '') + ' lastWas=' + JSON.stringify(lastWas || '') +
+      ' titles=' + JSON.stringify(now));
+  }
+
   function renderTake(take, detail) {
     setText('takeTitle', take.name);
     const secs = (take.seconds || 0).toFixed(1);
@@ -144,12 +291,8 @@
     chips(take);
 
     const steps = (detail && detail.steps) || [];
-    const list = $('.steps');
-    if (list && steps.length) {
-      list.innerHTML = steps.map((s) => `
-        <li><span class="n">${s.n}</span><div><span>${esc(s.title)}</span>${
-          s.detail ? `<small>${esc(s.detail)}</small>` : ''}</div></li>`).join('');
-    }
+    currentTake = take;
+    renderSteps(steps);
     const img = $('.thumb img');
     if (img && steps.length) {
       img.src = '/out/' + encodeURIComponent(take.name) + '/guide/' + steps[0].image + '?token=' + encodeURIComponent(token);
@@ -172,6 +315,7 @@
     const newest = takes.slice().sort((a, b) => (b.modified || 0) - (a.modified || 0))[0];
     const detail = await call('/api/take/' + encodeURIComponent(newest.name));
     renderTake(newest, detail);
+    panelCheck();
     return newest;
   }
 
@@ -320,6 +464,7 @@
       console.warn('no version from the engine:', e.message);
     }
   }
+  wireSteps();
   about();
 
   refresh().catch((e) => console.warn('engine not reachable:', e.message));

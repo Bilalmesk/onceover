@@ -6,6 +6,7 @@ package guide
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -502,22 +503,90 @@ func boxV(img *image.RGBA, radius int) {
 // SaveSteps writes the step list next to the outputs, so the app can show a
 // take without re-reading the pixels.
 func SaveSteps(p *project.Project, steps []Step) error {
-	type row struct {
-		N      int     `json:"n"`
-		Title  string  `json:"title"`
-		Detail string  `json:"detail,omitempty"`
-		Out    float64 `json:"out_ms"`
-		Image  string  `json:"image"`
-	}
-	rows := make([]row, 0, len(steps))
+	rows := make([]Row, 0, len(steps))
 	for _, s := range steps {
-		rows = append(rows, row{N: s.N, Title: s.Title, Detail: s.Detail, Out: s.Out, Image: s.Image})
+		rows = append(rows, Row{N: s.N, Title: s.Title, Detail: s.Detail, Out: s.Out,
+			Image: s.Image, T: s.T, Kind: s.Kind, Click: s.Click, Control: s.Control})
 	}
 	b, err := json.MarshalIndent(rows, "", "  ")
 	if err != nil {
 		return err
 	}
 	return os.WriteFile(p.Out("steps.json"), append(b, byte(10)), 0o644)
+}
+
+// Row is one step as it is written to steps.json: what the window shows, and
+// enough of the action behind it that an edited list can be applied back to a
+// rebuild without asking the person to record again.
+type Row struct {
+	N       int     `json:"n"`
+	Title   string  `json:"title"`
+	Detail  string  `json:"detail,omitempty"`
+	Out     float64 `json:"out_ms"`
+	Image   string  `json:"image"`
+	T       int64   `json:"t"`
+	Kind    string  `json:"kind"`
+	Click   [2]int  `json:"click"`
+	Control [4]int  `json:"control,omitempty"`
+}
+
+// LoadSteps reads the list a person may have edited.
+// ValidEdits refuses a list that cannot be applied: no steps at all, or a step
+// with no moment behind it. The engine's handler calls this before it writes
+// anything, so a bad list never reaches the take's output.
+func ValidEdits(rows []Row) error {
+	if len(rows) == 0 {
+		return errors.New("a take with no steps has nothing to show")
+	}
+	for i, r := range rows {
+		if r.T <= 0 {
+			return fmt.Errorf("step %d has no moment in the recording", i+1)
+		}
+		if strings.TrimSpace(r.Title) == "" {
+			return fmt.Errorf("step %d has no name", i+1)
+		}
+	}
+	return nil
+}
+
+func LoadSteps(p *project.Project) ([]Row, error) {
+	b, err := os.ReadFile(p.Out("steps.json"))
+	if err != nil {
+		return nil, err
+	}
+	var rows []Row
+	if err := json.Unmarshal(b, &rows); err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+// ApplyEdits puts the person's list onto the steps the take produced: their
+// words, their order, and nothing they deleted. The geometry stays the take's,
+// because the frames happened once and cannot be reordered - only the way they
+// are named and numbered can. A saved step that no longer matches an action is
+// dropped rather than invented.
+func ApplyEdits(derived []Step, saved []Row) []Step {
+	byT := map[int64]Step{}
+	for _, s := range derived {
+		byT[s.T] = s
+	}
+	out := make([]Step, 0, len(saved))
+	for i, row := range saved {
+		st, ok := byT[row.T]
+		if !ok {
+			continue
+		}
+		if t := strings.TrimSpace(row.Title); t != "" {
+			st.Title = t
+		}
+		// The detail is the person's too, including when they clear it: a step
+		// they renamed should not keep the take's old description under it.
+		st.Detail = strings.TrimSpace(row.Detail)
+		st.N = i + 1
+		out = append(out, st)
+	}
+	return out
 }
 
 // HTML writes the self-contained guide.

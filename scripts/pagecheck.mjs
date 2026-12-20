@@ -26,13 +26,18 @@ if (!token) {
   process.exit(2);
 }
 
+// The page drives its step panel when asked and says what the list looked like
+// afterwards. Asking here rather than in the caller keeps the one URL the check
+// opens and the URL the page check needs in the same place.
+const pageUrl = url + (url.includes('?') ? '&' : '?') + 'panelcheck=1';
+
 const profile = mkdtempSync(join(tmpdir(), 'pagecheck-'));
 const chrome = spawn(process.env.CHROME || 'google-chrome', [
   '--headless=new', '--disable-gpu', '--no-sandbox', '--disable-dev-shm-usage',
   '--no-first-run', '--no-default-browser-check', '--disable-extensions',
   '--window-size=1000,700',
   `--user-data-dir=${profile}`,
-  url,
+  pageUrl,
 ], { stdio: ['ignore', 'ignore', 'pipe'] });
 
 let chromeErr = '';
@@ -124,6 +129,52 @@ async function main() {
   if (shown.trim() !== 'about: version ' + want) {
     throw new Error('the page says "' + shown.trim() + '", the engine says ' + want);
   }
+
+  // The review step is the panel in the window: it has to be there, and it has
+  // to behave like a list a person can change. The page renamed the first step,
+  // moved it down one and deleted the last one, and said what it saw.
+  let panel = (log.pageReports || []).find((r) => r.startsWith('steps: panel '));
+  for (let i = 0; i < 12 && !panel; i++) {
+    await sleep(250);
+    try {
+      const l = await get('/api/log');
+      if (l.status === 200 && l.body) {
+        log = l.body;
+        panel = (log.pageReports || []).find((r) => r.startsWith('steps: panel '));
+      }
+    } catch (_) { /* keep waiting */ }
+  }
+  if (!panel) {
+    console.error('FAIL: the window never showed a step list to edit - is there a take on disk for it to open?');
+    for (const r of (log.pageReports || [])) console.error('the page reported: ' + r);
+    throw new Error('the step panel did not report');
+  }
+  const before = Number((panel.match(/before=(\d+)/) || [])[1]);
+  const after = Number((panel.match(/after=(\d+)/) || [])[1]);
+  if (!(before > 1) || after !== before - 1) {
+    throw new Error('the panel deleted the wrong number of steps: ' + panel);
+  }
+  // Renamed the first step, moved it down one, deleted the last row. So: one
+  // row fewer, the renamed one sits second, and neither the old name nor the
+  // deleted step is anywhere in the list. Written against the transformation
+  // rather than against a take's titles, so it holds on any take.
+  const titles = JSON.parse((panel.match(/titles=(\[.*\])$/) || [])[1] || '[]');
+  const was = JSON.parse((panel.match(/ was=(.*) lastWas=/) || [])[1] || '""');
+  const lastWas = JSON.parse((panel.match(/ lastWas=(.*) titles=/) || [])[1] || '""');
+  if (titles.length !== after) {
+    throw new Error('the panel said ' + after + ' steps and left ' + titles.length + ': ' + panel);
+  }
+  if (titles[1] !== 'Renamed by the page check') {
+    throw new Error('the renamed step is not where the move put it: ' + panel);
+  }
+  if (titles.indexOf(was) >= 0) {
+    throw new Error('the old name survived the rename: ' + panel);
+  }
+  if (titles.indexOf(lastWas) >= 0) {
+    throw new Error('the deleted step is still in the list: ' + panel);
+  }
+  console.log('the step panel: ' + panel.replace(/^steps: /, ''));
+  console.log('the renamed step moved with its own row, and the delete removed exactly one');
 
   const inside = pos.x >= 0 && pos.y >= 0 && pos.x + pos.w <= 1000 && pos.y + pos.h <= 700;
   console.log(`PASS: the page said Record is at ${pos.x},${pos.y} ${pos.w}x${pos.h}` +
