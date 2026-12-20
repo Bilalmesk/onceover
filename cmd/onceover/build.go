@@ -177,6 +177,30 @@ func buildTake(dir string, o buildOptions) (int, error) {
 	if from < 0 {
 		from = 0
 	}
+	// The floor above is a moment in the events, and a window that has not been
+	// drawn yet is a black rectangle. On the Windows take the window had focus at
+	// 0.8 s and was still black at 1.0 s, so a clip starting at that floor opened
+	// on a window that was not there yet - the picture was right everywhere except
+	// its first frames, which is the one place nobody looks until a check does.
+	//
+	// The source itself says when the window appeared, using the same threshold
+	// the clock offset is measured with. It can only move the start later, never
+	// earlier, so it cannot show a screen the floor was put there to hide, and it
+	// stops at the moment the first step's picture is taken: a clip that began
+	// after that would have cut the step it is a clip of.
+	first := firstTaskMs(p) - float64(off)
+	if from < first {
+		drawn, derr := clock.Drawn(p.Source(), int64(from))
+		if derr != nil {
+			return 0, fmt.Errorf("clock: %w", derr)
+		}
+		if float64(drawn) > from && float64(drawn) <= first+float64(stepOpt.Tail) {
+			if !o.Quiet {
+				fmt.Printf("clip: the window had not drawn until %.1fs, so the clip begins there\n", float64(drawn)/1000)
+			}
+			from = float64(drawn)
+		}
+	}
 	tl := timeline.Build(p.Activity(), p.DurationMs(), timeline.Options{From: from})
 	if !o.Quiet && from > 0 {
 		fmt.Printf("clip: begins at %.1fs, the whole window before the first click\n", from/1000)
