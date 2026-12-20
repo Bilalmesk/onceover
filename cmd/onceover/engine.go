@@ -29,6 +29,8 @@ type engine struct {
 	done     int
 	total    int
 	lastErr  string
+	uipos    [4]float64
+	haveUI   bool
 }
 
 func newEngine(root, token string) *engine {
@@ -50,6 +52,8 @@ func (e *engine) routes(mux *http.ServeMux) {
 		if e.sess != nil {
 			out["frames"] = e.sess.Frames()
 			out["seconds"] = time.Since(e.recStart).Seconds()
+		}
+		if e.recName != "" {
 			out["take"] = e.recName
 		}
 		if e.total > 0 {
@@ -60,6 +64,35 @@ func (e *engine) routes(mux *http.ServeMux) {
 			out["error"] = e.lastErr
 		}
 		writeJSON(w, out)
+	})
+
+	// The page says where its Record button is, in its own pixels. A person's
+	// click lands on the glass at a screen coordinate, so something has to
+	// translate one into the other, and the page is the only thing that knows
+	// where its own controls ended up.
+	mux.HandleFunc("/api/uipos", func(w http.ResponseWriter, r *http.Request) {
+		if !e.authed(w, r) {
+			return
+		}
+		if r.Method == http.MethodPost {
+			var p struct{ X, Y, W, H float64 }
+			if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+				http.Error(w, "bad position", http.StatusBadRequest)
+				return
+			}
+			e.mu.Lock()
+			e.uipos, e.haveUI = [4]float64{p.X, p.Y, p.W, p.H}, true
+			e.mu.Unlock()
+			writeJSON(w, map[string]any{"ok": true})
+			return
+		}
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if !e.haveUI {
+			http.Error(w, "the page has not said where its button is", http.StatusNotFound)
+			return
+		}
+		writeJSON(w, map[string]any{"x": e.uipos[0], "y": e.uipos[1], "w": e.uipos[2], "h": e.uipos[3]})
 	})
 
 	mux.HandleFunc("/api/session/start", func(w http.ResponseWriter, r *http.Request) {

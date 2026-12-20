@@ -111,6 +111,25 @@
     }
   }
 
+  // Tell the app where the Record button is, in the page's own pixels. A
+  // person's click lands on the glass at a screen coordinate, so the app needs
+  // this to put one there; the page is the only thing that knows where its
+  // controls ended up, and the button moves when its label grows.
+  function reportRect() {
+    const el = document.querySelector('.rec');
+    if (!el) return;
+    const b = el.getBoundingClientRect();
+    fetch('/api/uipos?token=' + encodeURIComponent(token), {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({x: b.x, y: b.y, w: b.width, h: b.height}),
+    }).catch(() => {});
+  }
+  reportRect();
+  window.addEventListener('load', reportRect);
+  window.addEventListener('resize', reportRect);
+  setInterval(reportRect, 1000);
+
   if (rec) {
     rec.onclick = async () => {
       try {

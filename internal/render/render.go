@@ -17,6 +17,7 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"strings"
 	"time"
 
 	xdraw "golang.org/x/image/draw"
@@ -131,7 +132,15 @@ func Clip(p *project.Project, cam *camera.Cam, tl *timeline.Map, spans []redact.
 	if err != nil {
 		return st, err
 	}
-	var encErr = &errBuf{}
+	// ffmpeg's own words go to a file, never to a pipe Go has to drain. A pipe
+	// read by a goroutine only ends at EOF, and EOF only comes when every
+	// process holding the write end has gone: one child that inherits that
+	// handle is enough to make Wait block on a copy that cannot finish.
+	encErr, err := os.CreateTemp("", "onceover-enc-*.log")
+	if err != nil {
+		return st, err
+	}
+	defer func() { _ = os.Remove(encErr.Name()) }()
 	enc.Stderr = encErr
 	if err := enc.Start(); err != nil {
 		return st, fmt.Errorf("start ffmpeg encoder: %w", err)
@@ -143,7 +152,12 @@ func Clip(p *project.Project, cam *camera.Cam, tl *timeline.Map, spans []redact.
 	if err != nil {
 		return st, err
 	}
-	dec.Stderr = &errBuf{}
+	decErr, err := os.CreateTemp("", "onceover-dec-*.log")
+	if err != nil {
+		return st, err
+	}
+	defer func() { _ = os.Remove(decErr.Name()) }()
+	dec.Stderr = decErr
 	if err := dec.Start(); err != nil {
 		return st, fmt.Errorf("start ffmpeg decoder: %w", err)
 	}
@@ -262,10 +276,25 @@ func Clip(p *project.Project, cam *camera.Cam, tl *timeline.Map, spans []redact.
 		}
 	}
 
-	// The decoder is stopped first: it has nothing left to give and holding it
-	// open while waiting on the encoder is how a finished render hangs.
+	// The decoder is stopped first: it has nothing left to give, and holding it
+	// open while waiting on the encoder is how a finished render hangs. Each
+	// step of the teardown names itself, so a hang here can never again be
+	// reported as a hang in the render.
+	if opt.OnStage != nil {
+		opt.OnStage("stopping the decoder")
+	}
+	_ = decOut.Close()
 	_ = dec.Process.Kill()
-	_ = dec.Wait()
+	decDone := make(chan struct{}, 1)
+	go func() { _ = dec.Wait(); decDone <- struct{}{} }()
+	select {
+	case <-decDone:
+	case <-time.After(10 * time.Second):
+		// It is already dead; waiting on it further would only be waiting on
+		// bookkeeping. Let go of the handle instead of stalling the build.
+		fmt.Fprintf(os.Stderr, "onceover: the decoder did not report back after being stopped; carrying on\n")
+		_ = dec.Process.Release()
+	}
 
 	if opt.OnStage != nil {
 		opt.OnStage("finishing the clip")
@@ -284,12 +313,16 @@ func Clip(p *project.Project, cam *camera.Cam, tl *timeline.Map, spans []redact.
 	select {
 	case err := <-done:
 		if err != nil {
-			return st, fmt.Errorf("encode: %w (%s)", err, encErr.String())
+			return st, fmt.Errorf("encode: %w (%s)", err, readText(encErr))
 		}
 	case <-time.After(90 * time.Second):
 		_ = enc.Process.Kill()
 		<-done
-		return st, fmt.Errorf("ffmpeg did not finish the clip within 90s of the last frame (%s)", encErr.String())
+		return st, fmt.Errorf("ffmpeg did not finish the clip within 90s of the last frame (%s)", readText(encErr))
+	case <-ctxDone(opt.Ctx):
+		_ = enc.Process.Kill()
+		<-done
+		return st, context.Canceled
 	}
 	st.Seconds = float64(st.Frames) / float64(opt.FPS)
 	st.CutMs = tl.Cut
@@ -300,10 +333,27 @@ func Clip(p *project.Project, cam *camera.Cam, tl *timeline.Map, spans []redact.
 	return st, nil
 }
 
-type errBuf struct{ b []byte }
+// readText returns what ffmpeg wrote to its log file, trimmed. The file is
+// closed by the time this runs, so the contents are complete.
+func readText(f *os.File) string {
+	if f == nil {
+		return ""
+	}
+	b, err := os.ReadFile(f.Name())
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
 
-func (e *errBuf) Write(p []byte) (int, error) { e.b = append(e.b, p...); return len(p), nil }
-func (e *errBuf) String() string              { return string(e.b) }
+// ctxDone turns an optional context into a channel that never fires, so the
+// select above reads the same whether or not the caller passed one.
+func ctxDone(ctx context.Context) <-chan struct{} {
+	if ctx == nil {
+		return nil
+	}
+	return ctx.Done()
+}
 
 // buildBackdrop paints the field: a dark gradient with a soft glow behind the
 // card and a blurred shadow under it.
@@ -628,8 +678,12 @@ func ExtractFrame(p *project.Project, tSrc float64) (*image.RGBA, error) {
 	out := make([]byte, vw*vh*3)
 	cmd := exec.Command("ffmpeg", "-v", "error", "-ss", fmt.Sprintf("%.3f", tSrc/1000),
 		"-i", p.Source(), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-")
-	var stderr errBuf
-	cmd.Stderr = &stderr
+	logFile, err := os.CreateTemp("", "onceover-frame-*.log")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.Remove(logFile.Name()) }()
+	cmd.Stderr = logFile
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err
@@ -638,9 +692,19 @@ func ExtractFrame(p *project.Project, tSrc float64) (*image.RGBA, error) {
 		return nil, err
 	}
 	_, rerr := io.ReadFull(stdout, out)
-	_ = cmd.Wait()
+	_ = stdout.Close()
+	// The same rule as the clip: one process, one frame, and never an
+	// unbounded wait on something that has already done its work.
+	waited := make(chan struct{}, 1)
+	go func() { _ = cmd.Wait(); waited <- struct{}{} }()
+	select {
+	case <-waited:
+	case <-time.After(30 * time.Second):
+		_ = cmd.Process.Kill()
+		<-waited
+	}
 	if rerr != nil {
-		return nil, fmt.Errorf("decode frame at %.0fms: %w (%s)", tSrc, rerr, stderr.String())
+		return nil, fmt.Errorf("decode frame at %.0fms: %w (%s)", tSrc, rerr, readText(logFile))
 	}
 	img := image.NewRGBA(image.Rect(0, 0, vw, vh))
 	for i := 0; i < vw*vh; i++ {

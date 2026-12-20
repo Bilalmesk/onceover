@@ -41,6 +41,8 @@ var (
 	procLoadIcon        = user32.NewProc("LoadIconW")
 	procSetWindowText   = user32.NewProc("SetWindowTextW")
 	procGetClientRect   = user32.NewProc("GetClientRect")
+	procClientToScreen  = user32.NewProc("ClientToScreen")
+	procGetDpiForWindow = user32.NewProc("GetDpiForWindow")
 	procAdjustWindow    = user32.NewProc("AdjustWindowRect")
 
 	procCoInitializeEx = ole32.NewProc("CoInitializeEx")
@@ -642,3 +644,26 @@ func utf16(s string) *uint16 {
 
 // ErrNoRuntime is what a machine without the WebView2 runtime reports.
 var ErrNoRuntime = errors.New("WebView2 runtime not installed")
+
+// ClientOrigin says where the window's client area starts on the screen, and
+// the scale its page's pixels are drawn at. A click from outside the page has
+// to be placed on the glass, and only the window knows where it is.
+func ClientOrigin() (x, y int, scale float64, ok bool) {
+	scale = 1
+	if hwnd == 0 {
+		return 0, 0, scale, false
+	}
+	var pt struct{ X, Y int32 }
+	if r, _, _ := procClientToScreen.Call(hwnd, uintptr(unsafe.Pointer(&pt))); r == 0 {
+		return 0, 0, scale, false
+	}
+	// When the process is not DPI aware Windows hands back 96 and draws the
+	// page in the same virtual pixels the mouse APIs use; when it is aware the
+	// page's pixels are smaller than the screen's and the ratio is the scale.
+	if procGetDpiForWindow.Find() == nil {
+		if dpi, _, _ := procGetDpiForWindow.Call(hwnd); dpi > 0 {
+			scale = float64(dpi) / 96.0
+		}
+	}
+	return int(pt.X), int(pt.Y), scale, true
+}

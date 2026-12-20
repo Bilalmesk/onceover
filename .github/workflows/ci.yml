@@ -170,10 +170,43 @@ jobs:
           Write-Host "built: clip $($clip.Length) bytes, guide and walkthrough present"
           Stop-Process -Id $p.Id -Force
 
+      # The whole thing the way he will use it: the installed app, its own
+      # window, a real mouse click on Record, and the three outputs that come
+      # out of that. Nothing here talks to the API; the only thing that starts
+      # a recording is a click on the button.
+      - name: record from the installed window
+        shell: pwsh
+        run: |
+          $target = Join-Path $env:LOCALAPPDATA "Programs\Onceover"
+          .\Onceover-Setup.exe --silent
+          if (-not (Test-Path (Join-Path $target "onceover.exe"))) { throw "app not installed" }
+          Push-Location $target
+          & (Join-Path $target "onceover.exe") ui --dir takes --ui ui --prove --width 1000 --height 700
+          $code = $LASTEXITCODE
+          Pop-Location
+          $take = Get-ChildItem (Join-Path $target "takes") -Directory -ErrorAction SilentlyContinue |
+                  Sort-Object LastWriteTime | Select-Object -Last 1
+          if ($code -ne 0) {
+            if ($take) { Get-ChildItem (Join-Path $take.FullName "out") -ErrorAction SilentlyContinue | Format-Table }
+            throw "the installed app did not record and build from its own window (exit $code)"
+          }
+          if (-not $take) { throw "the installed app built nothing" }
+          $out = Join-Path $take.FullName "out"
+          foreach ($f in @("clip.mp4", "guide.html", "demo.html", "steps.json")) {
+            if (-not (Test-Path (Join-Path $out $f))) { throw "the window's build is missing $f" }
+          }
+          $clip = Get-Item (Join-Path $out "clip.mp4")
+          if ($clip.Length -lt 20000) { throw "the window's clip is only $($clip.Length) bytes" }
+          Write-Host "the installed app recorded and built $($take.Name): clip $($clip.Length) bytes"
+          Copy-Item -Recurse $out "built-from-the-window" -Force
+          & (Join-Path $target "uninstall.exe") --uninstall --silent
+
       - name: keep the evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: windows-selftest
-          path: selftest/
+          path: |
+            selftest/
+            built-from-the-window/
           if-no-files-found: warn
