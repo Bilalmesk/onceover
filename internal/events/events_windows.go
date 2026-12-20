@@ -760,6 +760,10 @@ func (r *Recorder) nameWorker() {
 func (r *Recorder) answer(q nameQuery) {
 	defer atomic.AddInt64(&r.outstanding, -1)
 
+	// Two and a half seconds: long enough for a cold UI Automation call into a
+	// browser, short enough that a provider that never answers cannot hold up
+	// the rest of the take.
+	//
 	// A tree that does not answer must not stop the next question being asked:
 	// one call that never returns would leave every later step unnamed for the
 	// rest of the take. So the question has a deadline, and a question that
@@ -851,7 +855,7 @@ func askTree(q nameQuery) (ans treeAnswer, named, ours bool) {
 	select {
 	case r := <-done:
 		return r.ans, r.named, r.ours
-	case <-time.After(900 * time.Millisecond):
+	case <-time.After(2500 * time.Millisecond):
 		// No answer in time. A typed run is withheld on a missing answer, which
 		// is the safe side; a click simply goes unnamed. The reason is its own
 		// - "timeout", not "no-control" - because a slow tree and a canvas app
