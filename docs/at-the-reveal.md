@@ -86,3 +86,15 @@ on the whole window.
 - **WebView2's DevTools console is not captured.** `Log.entryAdded` fails with
   `0x802a000c`, so the console probe subscribes to nothing. It costs nothing and
   is not evidence of anything.
+
+## The zoom has a bound, not an answer
+
+A step's crop is drawn into a card the size of the window, so every zoom is an
+enlargement and the picture softens by exactly that factor. The build prints the
+factor per step (`clip: step 3 crop 298x213 in a 684x492 card, scale 2.30`) and
+caps it at 1.5: a crop that would be blown up further is widened instead. That
+trades framing for sharpness, deliberately.
+
+The real fix is capturing at a higher resolution than the window, so the zoom has
+pixels to spend and neither is traded. That belongs with the capture backend
+work, and until it lands the 1.5 is a bound rather than the answer.

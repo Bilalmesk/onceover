@@ -36,10 +36,16 @@ type Options struct {
 	Pad      float64 // extra room around the control, as a fraction of its size
 	MaxZoom  float64 // never crop tighter than the frame width divided by this
 	MinWidth int     // and never tighter than this many source pixels wide
-	PullBack int64   // ms spent easing from the crop back to the whole window
-	Open     int64   // ms of the whole window before the first step
-	Lead     int64   // ms of the action shown before it happens
-	Tail     int64   // ms held after it
+	// CardWidth is the card the crop is drawn into, in the clip's own pixels.
+	// A crop narrower than the card is enlarged to fill it, and an enlarged
+	// crop is soft in a way no screenshot shows. CardWidth is the budget the
+	// cap below is measured against; zero means the caller has not said, and
+	// nothing is capped.
+	CardWidth int
+	PullBack  int64 // ms spent easing from the crop back to the whole window
+	Open      int64 // ms of the whole window before the first step
+	Lead      int64 // ms of the action shown before it happens
+	Tail      int64 // ms held after it
 	// WindowFrom is the earliest source millisecond the clip may use: the
 	// moment the take's own window came to the front. Everything before it is
 	// another window - a console, an inbox, whatever happened to be there -
@@ -123,6 +129,17 @@ func Build(actions []Action, vw, vh int, opt Options) []Shot {
 	return shots
 }
 
+// MaxUpscale is the most a step may be enlarged to fill its card.
+//
+// The card is the window at 1:1, so a crop of the whole window is drawn at
+// exactly its own size; every zoom is an enlargement, and the question is only
+// how much of one is worth it. At 2.3x the picture is visibly soft - that is
+// the number this project's own README apologises for - and at 1.5x it reads as
+// a push-in rather than as a blur. The real fix is capturing at a higher
+// resolution so the zoom has pixels to spend; this is the bound until then, and
+// it is a bound, not the answer.
+const MaxUpscale = 1.5
+
 // Crop is where one action is framed: the control's own rectangle when the
 // accessibility tree knew it, otherwise a box around the pointer, padded, at
 // the frame's own aspect ratio so nothing is stretched, and never tighter than
@@ -167,6 +184,17 @@ func Crop(a Action, vw, vh int, opt Options) [4]int {
 	if cw < int(float64(vw)/opt.MaxZoom) {
 		cw = int(float64(vw) / opt.MaxZoom)
 		ch = int(float64(cw) / aspect)
+	}
+	// The card's pixel budget: a crop this narrow would be enlarged past
+	// MaxUpscale to fill the card, so it is widened instead. Framing is traded
+	// for sharpness, deliberately, because a soft step is the thing a person
+	// notices and a slightly wider one is not.
+	if opt.CardWidth > 0 {
+		floor := int(float64(opt.CardWidth) / MaxUpscale)
+		if cw < floor {
+			cw = floor
+			ch = int(float64(cw) / aspect)
+		}
 	}
 	if cw < opt.MinWidth {
 		cw = opt.MinWidth
