@@ -3,6 +3,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -69,7 +71,7 @@ func cmdUI(args []string) {
 				}
 				fmt.Println("window: created, WebView2 initialised, page loaded")
 				if *prove {
-					how, err := proveFlow(url, *dir)
+					how, err := proveFlow(url, *dir, *ui)
 					if err != nil {
 						fmt.Printf("FAIL: %v\n", err)
 						os.Exit(1)
@@ -162,7 +164,7 @@ const earlyScript = `
 // Record button the page has told us about, a short task, one more click to
 // stop, then the window's own build. It reports what it saw at each step so a
 // failure names the step rather than the last one that was attempted.
-func proveFlow(url, dir string) (string, error) {
+func proveFlow(url, dir, uiDir string) (string, error) {
 	base := url
 	if i := strings.Index(base, "?"); i >= 0 {
 		base = base[:i]
@@ -187,6 +189,17 @@ func proveFlow(url, dir string) (string, error) {
 		}
 	}
 
+	// What the app is serving, against what is on disk. Every change to the
+	// page is worthless if the file the window loads is not the file that was
+	// edited, and that is invisible from inside the page.
+	onDisk, diskErr := os.ReadFile(filepath.Join(uiDir, "live.js"))
+	served, servedCode, servedErr := apiGet(base, tok, "/ui/live.js")
+	fmt.Printf("prove: live.js on disk: %d bytes, sha256 %s (%v)\n", len(onDisk), shortHash(onDisk), diskErr)
+	fmt.Printf("prove: live.js served: %d bytes, sha256 %s (status %d, %v)\n", len(served), shortHash(served), servedCode, servedErr)
+	fmt.Printf("prove: the served script is the one on disk: %v\n", string(served) == string(onDisk))
+	fmt.Printf("prove: served script has the wiring: wire=%v reportRect=%v\n",
+		strings.Contains(string(served), "wire:"), strings.Contains(string(served), "reportRect"))
+
 	// Ask the page what it is, rather than waiting for it to volunteer
 	// anything. Three facts settle what a silent page cannot: where it thinks
 	// it is, whether it has a body, and whether the button exists.
@@ -200,6 +213,7 @@ func proveFlow(url, dir string) (string, error) {
 		{"scripts", "document.scripts ? document.scripts.length : -1"},
 		{"scriptSrcs", "JSON.stringify([].map.call(document.scripts, function (s) { return s.src || ('inline:' + s.textContent.length); }))"},
 		{"counters", "typeof window.__ocCounts"},
+		{"liveMarker", "String(window.__ocLive)"},
 		{"bodyHead", "document.body ? document.body.innerHTML.slice(0, 120).replace(/\\s+/g, ' ') : 'none'"},
 	} {
 		out, err := window.Eval(q.js, 5*time.Second)
@@ -637,4 +651,11 @@ func dumpEngineLog(base, tok string) {
 	for _, r := range out.PageReports {
 		fmt.Println("prove: the page reported: " + r)
 	}
+}
+
+// shortHash names a file by its first twelve hex characters, which is enough to
+// tell two versions of the same script apart in a log.
+func shortHash(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])[:12]
 }

@@ -107,6 +107,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "installer exited $LASTEXITCODE" }
           if (-not (Test-Path (Join-Path $target "onceover.exe"))) { throw "app not installed" }
           if (-not (Test-Path (Join-Path $target "ui\app.html"))) { throw "ui not installed" }
+          # The installed page has to be the page in this checkout. A stale copy
+          # in the installer's payload is a window running yesterday's code, and
+          # nothing inside the app can tell.
+          $want = (Get-FileHash "ui\live.js" -Algorithm SHA256).Hash
+          $got = (Get-FileHash (Join-Path $target "ui\live.js") -Algorithm SHA256).Hash
+          if ($want -ne $got) { throw "the installed live.js is not the one in this checkout: $got, wanted $want" }
+          Write-Host "the installed page matches the checkout ($want)"
           if (-not (Test-Path (Join-Path $target "takes"))) { throw "no takes directory" }
           $lnk = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Onceover.lnk"
           if (-not (Test-Path $lnk)) { throw "no Start menu shortcut" }

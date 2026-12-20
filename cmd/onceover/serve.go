@@ -91,14 +91,27 @@ func engineMux(root, uiDir, tok string) http.Handler {
 	// that, so "/" has to serve the page and everything else beside it. A 404
 	// here is not harmless: it is a broken picture in the app he opens.
 	uiFiles := http.FileServer(http.Dir(uiDir))
+	noStore := func(h http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// The app and its scripts change when the app does. A cached copy of
+			// either is a window running yesterday's code while the binary is
+			// today's, which looks exactly like a broken page.
+			w.Header().Set("Cache-Control", "no-store, must-revalidate")
+			w.Header().Set("Pragma", "no-cache")
+			w.Header().Set("Expires", "0")
+			h.ServeHTTP(w, r)
+		})
+	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/" {
-			http.ServeFile(w, r, filepath.Join(uiDir, "app.html"))
+			noStore(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.ServeFile(w, r, filepath.Join(uiDir, "app.html"))
+			})).ServeHTTP(w, r)
 			return
 		}
-		uiFiles.ServeHTTP(w, r)
+		noStore(uiFiles).ServeHTTP(w, r)
 	})
-	mux.Handle("/ui/", http.StripPrefix("/ui/", uiFiles))
+	mux.Handle("/ui/", http.StripPrefix("/ui/", noStore(uiFiles)))
 	mux.HandleFunc("/api/takes", func(w http.ResponseWriter, r *http.Request) {
 		if !authed(w, r) {
 			return
