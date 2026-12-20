@@ -115,6 +115,30 @@ func CardGeometry(srcW, srcH, outW, outH, pad int) (x, y, w, h int) {
 	return x, pad, w, h
 }
 
+// OpenWideMs is how long the clip shows the whole window before the camera
+// starts working. The clip begins a beat before the first click, which is the
+// middle of the push-in: without this the opening frames are a close-up and the
+// rest of the clip is a different size, which reads as pieces spliced together
+// rather than one shot that moves.
+const OpenWideMs = 420
+
+// openWide blends the camera toward the whole frame for the opening beat, so
+// the first frame of a clip is always the window as a person knows it.
+func openWide(r camera.Rect, tOut float64, vw, vh int) camera.Rect {
+	if tOut >= OpenWideMs || vw <= 0 || vh <= 0 {
+		return r
+	}
+	// Smoothstep, not ease: this one has to leave the wide shot gently, or the
+	// opening frame is followed by a lurch.
+	k := smoothstep(tOut / OpenWideMs)
+	return camera.Rect{
+		X: r.X * k,
+		Y: r.Y * k,
+		W: float64(vw) + (r.W-float64(vw))*k,
+		H: float64(vh) + (r.H-float64(vh))*k,
+	}
+}
+
 // Clip renders the project and writes an mp4.
 func Clip(p *project.Project, cam *camera.Cam, tl *timeline.Map, spans []redact.Span, opt Options) (Stats, error) {
 	opt.defaults()
@@ -228,7 +252,7 @@ func Clip(p *project.Project, cam *camera.Cam, tl *timeline.Map, spans []redact.
 			redact.Blur(cur, spans, tSrc, opt.BlurRadius)
 		}
 
-		rect := cam.At(tSrc)
+		rect := openWide(cam.At(tSrc), tOut, vw, vh)
 		var scaled *image.RGBA
 		if lastScaled != nil && math.Abs(rect.X-lastRect.X) < 0.4 && math.Abs(rect.Y-lastRect.Y) < 0.4 &&
 			math.Abs(rect.W-lastRect.W) < 0.4 && math.Abs(rect.H-lastRect.H) < 0.4 {
@@ -660,6 +684,12 @@ func clamp01(v float64) float64 {
 }
 
 func ease(t float64) float64 { return 1 - math.Pow(1-t, 2.2) }
+
+// smoothstep is 0 at 0, 1 at 1, and flat at both ends.
+func smoothstep(t float64) float64 {
+	t = clamp01(t)
+	return t * t * (3 - 2*t)
+}
 
 // Frame renders one composited frame at a source timestamp, for tests and for
 // the guide's screenshots.

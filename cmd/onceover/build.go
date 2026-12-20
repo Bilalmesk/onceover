@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -109,12 +110,11 @@ func buildTake(dir string, o buildOptions) (int, error) {
 		ro := render.Options{Out: p.Out("clip.mp4"), Fast: o.Fast, Ctx: o.Ctx,
 			OnFrame: func(done, total int) { o.report("rendering the clip", done, total) },
 			OnStage: func(stage string) { o.report(stage, 0, 0) }}
-		// The output size is decided here, so the log and the renderer cannot
-		// disagree about where the card is.
-		ro.W, ro.H = 1600, 900
-		if p.Take.Width >= 1900 {
-			ro.W, ro.H = 1920, 1080
-		}
+		// The output follows the window's shape. A 16:9 canvas around a window
+		// that is not 16:9 is bars on both sides: the card is there to make the
+		// capture look like a piece of work rather than a screen recording, not
+		// to waste a quarter of the frame. A big window still gets 1080p.
+		ro.W, ro.H = clipSize(p.Take.Width, p.Take.Height)
 		cx, cy, cw, ch := render.CardGeometry(p.Take.Width, p.Take.Height, ro.W, ro.H, 30)
 		if !o.Quiet {
 			fmt.Printf("clip: source %dx%d -> card %dx%d at %d,%d in %dx%d\n",
@@ -171,6 +171,26 @@ func buildTake(dir string, o buildOptions) (int, error) {
 	}
 	o.report("finished", 0, 0)
 	return len(steps), nil
+}
+
+// clipSize is the finished clip's size: the capture at its own pixels with a
+// margin around it. Upscaling a capture adds nothing but softness, so the card
+// is 1:1 unless the window is bigger than a 1080p frame, in which case it is
+// scaled down to fit one.
+func clipSize(vw, vh int) (int, int) {
+	const pad, maxW, maxH = 30, 1920, 1080
+	if vw <= 0 || vh <= 0 {
+		return 1600, 900
+	}
+	cw, ch := vw, vh
+	if cw > maxW || ch > maxH {
+		s := math.Min(float64(maxW)/float64(vw), float64(maxH)/float64(vh))
+		cw = int(math.Round(float64(vw) * s))
+		ch = int(math.Round(float64(vh) * s))
+	}
+	cw &^= 1
+	ch &^= 1
+	return cw + 2*pad, ch + 2*pad
 }
 
 // verifySourceSize decodes one frame of the capture and compares its size with

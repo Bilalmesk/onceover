@@ -80,3 +80,37 @@ func TestMomentsMergeNearbyClicks(t *testing.T) {
 		t.Fatalf("expected 2 moments, got %d", len(ms))
 	}
 }
+
+// The camera moves; it never cuts. Two clicks far apart pull it between two
+// shots, and every frame of that travel has to be a step, not a jump - a jump
+// is what makes a clip read as differently-sized pieces spliced together.
+func TestTheCameraNeverJumps(t *testing.T) {
+	evs := []model.Event{
+		{T: 200, Type: "focus", Title: "Invoice - Notepad"},
+		{T: 800, Type: "click", X: 380, Y: 300, Title: "Invoice - Notepad"},
+		{T: 1400, Type: "type", X: 380, Y: 300, Text: "INVOICE 4821"},
+		{T: 2400, Type: "click", X: 60, Y: 40, Title: "Invoice - Notepad"},
+	}
+	cam := Build(evs, 640, 420, 4000, Options{})
+	const fps = 24.0
+	var ws []float64
+	for ms := 0.0; ms < 4000; ms += 1000 / fps {
+		ws = append(ws, cam.At(ms).W)
+	}
+	var d []float64
+	for i := 1; i < len(ws); i++ {
+		d = append(d, math.Abs(ws[i]-ws[i-1]))
+	}
+	if len(d) < 10 {
+		t.Fatalf("only %d frames of camera path", len(d))
+	}
+	// A cut shows as one frame that travels much further than the frames either
+	// side of it. A glide's neighbours are close to its own size.
+	for i := 1; i < len(d)-1; i++ {
+		near := math.Max(d[i-1], d[i+1])
+		if d[i] > 3*near+0.5 {
+			t.Fatalf("frame %d moves %.2fpx while its neighbours move %.2f and %.2f: that is a cut, not a glide",
+				i, d[i], d[i-1], d[i+1])
+		}
+	}
+}

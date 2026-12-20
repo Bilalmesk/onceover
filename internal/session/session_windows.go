@@ -78,8 +78,11 @@ func (s *Session) Stop() (*model.Take, error) {
 			return nil, err
 		}
 	case cut != [4]int{}:
-		fmt.Printf("crop: the task happened in %q at %d,%d %dx%d; the take is now that window\n",
-			targetTitle(evs), cut[0], cut[1], cut[2], cut[3])
+		// The cut rectangle is the drawn one made even, because the encoder
+		// cannot take an odd width: say both, so a one-pixel difference is
+		// explained by the line rather than left to be wondered about.
+		fmt.Printf("crop: the task happened in %q; the take is %d,%d %dx%d (the window as drawn is %d,%d %dx%d)\n",
+			targetTitle(evs), cut[0], cut[1], cut[2], cut[3], region[0], region[1], region[2], region[3])
 		take.Width, take.Height = cut[2], cut[3]
 	case found:
 		fmt.Printf("crop: %v is not a usable region of the capture, so the take stays the whole screen\n", region)

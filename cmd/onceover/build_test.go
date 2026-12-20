@@ -92,3 +92,24 @@ func dateIn(html string) string {
 	}
 	return html[i : i+j]
 }
+
+// The clip is the window at its own pixels. A capture upscaled to fill a 16:9
+// frame is the same information spread over more pixels: softer, and with a
+// quarter of the frame given to bars.
+func TestClipIsTheWindowAtItsOwnSize(t *testing.T) {
+	cases := []struct{ w, h, wantW, wantH int }{
+		{686, 492, 746, 552},     // the window from the run: 686x492 plus the margin
+		{640, 420, 700, 480},     // a small window stays small
+		{1920, 1080, 1980, 1140}, // a full-HD window is not scaled
+		{2560, 1440, 1980, 1140}, // a bigger one is scaled down to a 1080p card
+	}
+	for _, c := range cases {
+		gw, gh := clipSize(c.w, c.h)
+		if gw != c.wantW || gh != c.wantH {
+			t.Fatalf("clipSize(%d,%d) = %dx%d, want %dx%d", c.w, c.h, gw, gh, c.wantW, c.wantH)
+		}
+		if gw%2 != 0 || gh%2 != 0 {
+			t.Fatalf("clipSize(%d,%d) = %dx%d, which is odd", c.w, c.h, gw, gh)
+		}
+	}
+}
