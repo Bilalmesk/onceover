@@ -97,7 +97,20 @@ func buildTake(dir string, o buildOptions) (int, error) {
 	// a beat before the first action, and each step holds its crop for the
 	// action and a moment after it.
 	stepOpt := stepcut.Options{Open: 480, Lead: 220, Tail: 700, PullBack: 260}
+	// The clip never opens on a window that is not the take's. The take's own
+	// events say when its window came to the front, and everything before that
+	// is somebody else's screen.
+	front, window, err := windowFront(p.Events)
+	if err != nil {
+		return 0, err
+	}
+	stepOpt.WindowFrom = front
 	from := firstTaskMs(p) - float64(stepOpt.Open)
+	// The timeline starts where the clip does. Cutting the clip but not the
+	// timeline would leave the two disagreeing about which second is which.
+	if float64(front) > from {
+		from = float64(front)
+	}
 	if from < 0 {
 		from = 0
 	}
@@ -148,6 +161,14 @@ func buildTake(dir string, o buildOptions) (int, error) {
 			}
 		}
 		fmt.Printf("video: %d steps, %d shots, begins at %.1fs\n", held, len(shots), float64(stepcut.Start(shots))/1000)
+		if front > 0 {
+			cut := front - stepcut.Start(shots)
+			if cut < 0 {
+				cut = 0
+			}
+			fmt.Printf("clip: the window is %q from %.1fs; %d ms before it was cut\n",
+				window, float64(front)/1000, cut)
+		}
 	}
 
 	if o.Only == "" || o.Only == "clip" {
