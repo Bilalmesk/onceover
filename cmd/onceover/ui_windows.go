@@ -758,6 +758,9 @@ func doRealTask() error {
 		}
 	}
 	fmt.Printf("prove: the task window is at %d,%d %dx%d\n", x, y, w, h)
+	if fr, ok := window.FrameRect(hwnd); ok {
+		fmt.Printf("prove: the window as drawn is at %d,%d %dx%d\n", fr[0], fr[1], fr[2], fr[3])
+	}
 
 	// A click in the text area puts Notepad in front and gives it the keyboard.
 	events.ClickScreen(x+w/2, y+h/2)

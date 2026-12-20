@@ -80,8 +80,25 @@ func buildTake(dir string, o buildOptions) (int, error) {
 			recorded, p.Take.Start, time.Now().Format("2 January 2006 15:04"))
 	}
 
+	// The capture has to be the size the take says it is. When a cut does not
+	// reach the video, the frames are decoded at one size and drawn as another,
+	// and the clip is a sheared or shrunken picture of the wrong thing. This is
+	// the check that says so before a person opens the file.
+	if err := verifySourceSize(p); err != nil {
+		return 0, err
+	}
 	o.report("reading the capture", 0, 0)
-	tl := timeline.Build(p.Activity(), p.DurationMs(), timeline.Options{})
+	// A clip begins with the task. The capture begins when the encoder starts,
+	// and whatever is on screen then - a terminal, a desktop, our own window on
+	// its way out - is not part of what the guide teaches.
+	from := firstTaskMs(p) - 250
+	if from < 0 {
+		from = 0
+	}
+	tl := timeline.Build(p.Activity(), p.DurationMs(), timeline.Options{From: from})
+	if !o.Quiet && from > 0 {
+		fmt.Printf("clip: begins at %.1fs, the first click\n", from/1000)
+	}
 	cam := camera.Build(p.Events, p.Take.Width, p.Take.Height, p.DurationMs(), camera.Options{})
 	if !o.Quiet {
 		fmt.Printf("timeline: %.1fs -> %.1fs (cut %.1fs)\n", tl.Duration/1000, tl.Total/1000, tl.Cut/1000)
@@ -92,8 +109,16 @@ func buildTake(dir string, o buildOptions) (int, error) {
 		ro := render.Options{Out: p.Out("clip.mp4"), Fast: o.Fast, Ctx: o.Ctx,
 			OnFrame: func(done, total int) { o.report("rendering the clip", done, total) },
 			OnStage: func(stage string) { o.report(stage, 0, 0) }}
+		// The output size is decided here, so the log and the renderer cannot
+		// disagree about where the card is.
+		ro.W, ro.H = 1600, 900
 		if p.Take.Width >= 1900 {
 			ro.W, ro.H = 1920, 1080
+		}
+		cx, cy, cw, ch := render.CardGeometry(p.Take.Width, p.Take.Height, ro.W, ro.H, 30)
+		if !o.Quiet {
+			fmt.Printf("clip: source %dx%d -> card %dx%d at %d,%d in %dx%d\n",
+				p.Take.Width, p.Take.Height, cw, ch, cx, cy, ro.W, ro.H)
 		}
 		st, err := render.Clip(p, cam, tl, redact.Spans(p.Events), ro)
 		if err != nil {
@@ -146,6 +171,53 @@ func buildTake(dir string, o buildOptions) (int, error) {
 	}
 	o.report("finished", 0, 0)
 	return len(steps), nil
+}
+
+// verifySourceSize decodes one frame of the capture and compares its size with
+// the take's own numbers.
+func verifySourceSize(p *project.Project) error {
+	ff, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		return nil // no decoder here; that is a different failure
+	}
+	out, err := exec.Command(ff, "-v", "error", "-i", p.Source(), "-frames:v", "1",
+		"-f", "rawvideo", "-pix_fmt", "rgb24", "-").Output()
+	if err != nil {
+		return fmt.Errorf("reading the capture %s: %w", p.Source(), err)
+	}
+	want := p.Take.Width * p.Take.Height * 3
+	if len(out) != want {
+		return fmt.Errorf("the capture is not the size the take says: one frame is %d bytes, "+
+			"and %dx%d would be %d - the cut did not reach the video", len(out), p.Take.Width, p.Take.Height, want)
+	}
+	return nil
+}
+
+// firstTaskMs is when the person first did something, in source milliseconds:
+// the first click, or failing that the first thing that happened at all.
+func firstTaskMs(p *project.Project) float64 {
+	first := -1.0
+	for _, e := range p.Events {
+		if e.Type == "click" && !e.Drop {
+			if first < 0 || float64(e.T) < first {
+				first = float64(e.T)
+			}
+		}
+	}
+	if first >= 0 {
+		return first
+	}
+	for _, e := range p.Events {
+		if e.Type == "type" || e.Type == "key" {
+			if first < 0 || float64(e.T) < first {
+				first = float64(e.T)
+			}
+		}
+	}
+	if first < 0 {
+		return 0
+	}
+	return first
 }
 
 // whyNoEvents says which of the two reasons a take has no usable events, so the

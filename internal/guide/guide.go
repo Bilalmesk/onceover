@@ -286,9 +286,18 @@ func annotate(img *image.RGBA, r image.Rectangle, n int, accent color.RGBA) {
 		}
 	}
 	strokeRound(img, r, radius, accent, 2.4)
-	// Badge on the top-left corner of the control.
+	// Badge on the top-left corner of the control, pulled inside the frame when
+	// the control is near an edge: a marker that is cut in half reads as a
+	// rendering fault rather than as a marker.
+	const badge = 15
 	cx, cy := r.Min.X+2, r.Min.Y-2
-	disc(img, cx, cy, 15, accent)
+	if cy-badge < b.Min.Y {
+		// No room above: sit inside the control's top edge instead.
+		cy = r.Min.Y + badge + 4
+	}
+	cx = clampInt(cx, b.Min.X+badge+2, b.Max.X-badge-2)
+	cy = clampInt(cy, b.Min.Y+badge+2, b.Max.Y-badge-2)
+	disc(img, cx, cy, badge, accent)
 	digits(img, cx-6, cy-8, n, color.RGBA{255, 255, 255, 255}, 2)
 }
 

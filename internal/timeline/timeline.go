@@ -15,6 +15,11 @@ type Options struct {
 	IdleKeepMs float64 // keep this much at the start of the idle gap
 	IdleTailMs float64 // keep this much at the end
 	GuardMs    float64 // never cut closer than this to an event
+	// From is where the take begins, in source milliseconds. A capture starts
+	// when the encoder starts, which is not when the task does: whatever was on
+	// screen before the first click belongs to nobody, and a clip that opens on
+	// it opens on the wrong thing.
+	From float64
 }
 
 func (o *Options) defaults() {
@@ -58,11 +63,19 @@ func Build(activity []float64, durMs float64, o Options) *Map {
 	}
 	sort.Float64s(ts)
 
+	start := 0.0
+	if o.From > 0 && o.From < durMs {
+		start = o.From
+	}
+
 	// Candidate cuts, one per idle gap.
 	type span struct{ a, b float64 }
 	var cuts []span
-	prev := 0.0
+	prev := start
 	for _, t := range append(ts, durMs) {
+		if t <= start {
+			continue
+		}
 		gap := t - prev
 		head := prev + o.IdleKeepMs
 		tail := t - o.IdleTailMs
@@ -78,7 +91,7 @@ func Build(activity []float64, durMs float64, o Options) *Map {
 	}
 
 	m := &Map{Duration: durMs}
-	src, out := 0.0, 0.0
+	src, out := start, 0.0
 	add := func(a, b float64) {
 		if b-a < 1 {
 			return
@@ -94,7 +107,7 @@ func Build(activity []float64, durMs float64, o Options) *Map {
 	add(src, durMs)
 	m.Total = out
 	if len(m.Segs) == 0 {
-		m.Segs = []Seg{{SrcStart: 0, SrcEnd: durMs, OutStart: 0}}
+		m.Segs = []Seg{{SrcStart: start, SrcEnd: durMs, OutStart: 0}}
 		m.Total = durMs
 	}
 	return m

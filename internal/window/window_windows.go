@@ -26,6 +26,7 @@ import (
 
 var (
 	user32   = syscall.NewLazyDLL("user32.dll")
+	dwmapi   = syscall.NewLazyDLL("dwmapi.dll")
 	kernel32 = syscall.NewLazyDLL("kernel32.dll")
 	ole32    = syscall.NewLazyDLL("ole32.dll")
 	oleacc   = syscall.NewLazyDLL("oleacc.dll")
@@ -54,6 +55,7 @@ var (
 	procAdjustWindow       = user32.NewProc("AdjustWindowRect")
 	procGetWindowRect      = user32.NewProc("GetWindowRect")
 	procIsIconic           = user32.NewProc("IsIconic")
+	procDwmGetWindowAttr   = dwmapi.NewProc("DwmGetWindowAttribute")
 	procFindWindowEx       = user32.NewProc("FindWindowExW")
 	procSetFocus           = user32.NewProc("SetFocus")
 	procGetFocus           = user32.NewProc("GetFocus")
@@ -1228,6 +1230,27 @@ func Title() string {
 		return ""
 	}
 	return titleOf(hwnd)
+}
+
+// FrameRect is a window as it is drawn: the visible frame, without the shadow
+// Windows puts around it. GetWindowRect on a modern window includes an
+// invisible resize border, and that border is exactly the strip of desktop that
+// ends up down the side of a take cut to the rectangle it returns.
+func FrameRect(h uintptr) ([4]int, bool) {
+	if h == 0 {
+		return [4]int{}, false
+	}
+	const dwmwaExtendedFrameBounds = 9
+	var r struct{ Left, Top, Right, Bottom int32 }
+	if hr, _, _ := procDwmGetWindowAttr.Call(h, dwmwaExtendedFrameBounds,
+		uintptr(unsafe.Pointer(&r)), unsafe.Sizeof(r)); hr == 0 {
+		if w, hh := int(r.Right-r.Left), int(r.Bottom-r.Top); w > 0 && hh > 0 {
+			return [4]int{int(r.Left), int(r.Top), w, hh}, true
+		}
+	}
+	// No DWM, or it would not answer: the plain rectangle is still better than
+	// no rectangle.
+	return RectOf(h)
 }
 
 // RectOf is a window's rectangle on screen.

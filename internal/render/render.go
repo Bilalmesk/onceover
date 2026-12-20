@@ -98,6 +98,23 @@ var defaultPalette = palette{
 	glow:     color.RGBA{74, 91, 209, 255},
 }
 
+// CardGeometry is where the capture sits in the finished clip. One function
+// says it, so a check that has to look at the card can ask instead of working it
+// out again in another language.
+func CardGeometry(srcW, srcH, outW, outH, pad int) (x, y, w, h int) {
+	if pad == 0 {
+		pad = 30
+	}
+	h = outH - 2*pad
+	if srcH <= 0 {
+		return 0, pad, outW, h
+	}
+	w = int(math.Round(float64(h) * float64(srcW) / float64(srcH)))
+	w &^= 1
+	x = (outW - w) / 2
+	return x, pad, w, h
+}
+
 // Clip renders the project and writes an mp4.
 func Clip(p *project.Project, cam *camera.Cam, tl *timeline.Map, spans []redact.Span, opt Options) (Stats, error) {
 	opt.defaults()
@@ -112,12 +129,8 @@ func Clip(p *project.Project, cam *camera.Cam, tl *timeline.Map, spans []redact.
 	}
 
 	// Card geometry: keep the source aspect ratio, pad the field.
-	cardH := opt.H - 2*opt.Pad
-	cardW := int(math.Round(float64(cardH) * float64(vw) / float64(vh)))
-	cardW &^= 1
-	cardX := (opt.W - cardW) / 2
-	cardY := opt.Pad
-	card := image.Rect(cardX, cardY, cardX+cardW, cardY+cardH)
+	cx, cy, cardW, cardH := CardGeometry(vw, vh, opt.W, opt.H, opt.Pad)
+	card := image.Rect(cx, cy, cx+cardW, cy+cardH)
 
 	base := buildBackdrop(opt.W, opt.H, card, opt.Radius, defaultPalette)
 	mask := roundMask(cardW, cardH, opt.Radius)

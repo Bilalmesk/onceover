@@ -252,7 +252,8 @@ jobs:
           .\Onceover-Setup.exe --silent
           if (-not (Test-Path (Join-Path $target "onceover.exe"))) { throw "app not installed" }
           Push-Location $target
-          & (Join-Path $target "onceover.exe") ui --dir takes --ui ui --prove --width 1000 --height 700
+          & (Join-Path $target "onceover.exe") ui --dir takes --ui ui --prove --width 1000 --height 700 2>&1 |
+            Tee-Object -FilePath "prove.log"
           $code = $LASTEXITCODE
           Pop-Location
           $take = Get-ChildItem (Join-Path $target "takes") -Directory -ErrorAction SilentlyContinue |
@@ -296,6 +297,43 @@ jobs:
               throw "the guide records the operator stopping the recording: $($s.title)"
             }
           }
+          # The take must be the window as Windows draws it, not the rectangle it
+          # reserves for it: the difference is the invisible border, and a take
+          # cut to that carries a strip of whatever was behind the window.
+          $log = Get-Content "prove.log" -Raw
+          $drawn = [regex]::Match($log, 'the window as drawn is at (-?\d+),(-?\d+) (\d+)x(\d+)')
+          if (-not $drawn.Success) { throw "the prove did not print the window's drawn rectangle" }
+          $dw = [int]$drawn.Groups[3].Value
+          $dh = [int]$drawn.Groups[4].Value
+          if ([math]::Abs($dw - $tk.width) -gt 2 -or [math]::Abs($dh - $tk.height) -gt 2) {
+            throw "the take is $($tk.width)x$($tk.height) but the window as drawn is ${dw}x${dh}"
+          }
+          Write-Host "the take is the window as drawn: ${dw}x${dh}"
+
+          # And the clip must be the same window the pictures are. Its card is
+          # where the capture sits, printed by the build, so this measures the
+          # card rather than the whole frame: a clip of the desktop and pictures
+          # of a window disagree here, and the run goes red.
+          $card = [regex]::Match($log, 'clip: source (\d+)x(\d+) -> card (\d+)x(\d+) at (\d+),(\d+) in (\d+)x(\d+)')
+          if (-not $card.Success) { throw "the build did not say where the card is" }
+          $cw = $card.Groups[3].Value; $ch = $card.Groups[4].Value
+          $cx = $card.Groups[5].Value; $cy = $card.Groups[6].Value
+          function YAvg($file, $vf) {
+            $o = & ffmpeg -v error -i $file -frames:v 1 -vf $vf -f null - 2>&1
+            $m = ($o | Select-String 'YAVG=([0-9.]+)').Matches
+            if ($m.Count -gt 0) { return [double]$m[0].Groups[1].Value }
+            return $null
+          }
+          $clipY = YAvg (Join-Path $out "clip.mp4") "crop=${cw}:${ch}:${cx}:${cy},signalstats,metadata=print:file=-"
+          # The plain picture, not the annotated one: the guide dims everything
+          # around the control on purpose, so its brightness is not the window's.
+          $shotY = YAvg (Join-Path $out "guide\shot-01.png") "signalstats,metadata=print:file=-"
+          Write-Host "the clip's card is ${cw}x${ch} at ${cx},${cy}: brightness $clipY against the step picture's $shotY"
+          if ($null -eq $clipY -or $null -eq $shotY) { throw "could not measure the brightness of the clip or the step picture" }
+          if ([math]::Abs($clipY - $shotY) -gt 35) {
+            throw "the clip does not look like the take's own picture: brightness $clipY against $shotY"
+          }
+
           # The guide carries when the take happened, not when the build ran. A
           # date a unit or a timezone out fails here rather than in a picture.
           $guide = Get-Content (Join-Path $out "guide.html") -Raw

@@ -353,7 +353,14 @@ func keyProc(nCode int32, wParam uintptr, lParam uintptr) uintptr {
 				ret, _, _ := procCallNextHook.Call(0, uintptr(nCode), wParam, lParam)
 				return ret
 			}
-			if ch, ok := charFor(kb.VkCode, kb.ScanCode); ok && ch >= 32 {
+			ch, text := charFor(kb.VkCode, kb.ScanCode)
+			if (!text || ch < 32) && !held(vkControl) && !held(vkMenu) {
+				// No layout answer, or a control character: fall back to what the
+				// key types. A chord is not text, so nothing is guessed while
+				// Ctrl or Alt is down.
+				ch, text = charForVK(kb.VkCode, held(vkShift))
+			}
+			if text && ch >= 32 {
 				r.mu.Lock()
 				if len(r.typing) == 0 {
 					r.typeAt = now

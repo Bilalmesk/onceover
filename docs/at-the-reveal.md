@@ -41,9 +41,11 @@ mark on the shortcuts.
   accessibility tree, then the optical reader; when neither has one the step
   says `Click in Notepad` rather than `Click here`. UI Automation, which names
   more controls than the older tree, is not wired up yet.
-- **Typed text on Windows is unproven from keystrokes.** The keyboard hook fires;
-  a session with no keyboard layout decodes no characters. The product answer is
-  to read the field's value back off the screen, which is proven on Linux.
+- **Typed text comes from the keyboard, with a fallback.** When the layout cannot
+  say what a key typed - a hosted runner decodes nothing - the recorder uses the
+  key's own character: letters, digits, space and common punctuation. A layout
+  that is not the default one is only as good as that fallback, so an Arabic or
+  French keyboard's accented characters are not guaranteed in a step title yet.
 
 ## The app around it
 

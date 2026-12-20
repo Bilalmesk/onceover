@@ -121,11 +121,20 @@ func targetWindow(evs []model.Event) ([4]int, bool) {
 		fmt.Println("crop: no window was used during this take, so it stays the whole screen")
 		return [4]int{}, false
 	}
-	_, x, y, w, h, ok := window.FindWindow(app, "")
+	hwnd, plainX, plainY, plainW, plainH, ok := window.FindWindow(app, "")
 	if !ok {
 		fmt.Printf("crop: %q was used, but no window of it is on screen now, so the take stays the whole screen\n", app)
 		return [4]int{}, false
 	}
+	// The frame as it is drawn, not the rectangle Windows reserves for it: the
+	// difference is the invisible border, and a take cut to the reservation
+	// carries a strip of whatever was behind it.
+	x, y, w, h := plainX, plainY, plainW, plainH
+	if fr, ok := window.FrameRect(hwnd); ok {
+		x, y, w, h = fr[0], fr[1], fr[2], fr[3]
+	}
+	fmt.Printf("crop: the window is at %d,%d %dx%d as drawn (GetWindowRect says %d,%d %dx%d)\n",
+		x, y, w, h, plainX, plainY, plainW, plainH)
 	// The window the task happened in is the one that was clicked in. A window
 	// that merely had focus - a console behind the work, the shell - is not a
 	// task, and cutting a take to it would be inventing one.

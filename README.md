@@ -23,7 +23,7 @@ Everything runs on the machine. No account, no upload, no model, no key.
 | Guide (crop, outline, label, blur) | **proven** | `out/guide.html`, screenshots checked |
 | Walkthrough | **proven** | `out/demo.html` |
 | Redaction of typed fields | **proven** | step 3 of the demo guide is blurred |
-| Typed text from keystrokes on Windows | **unproven** | the hook fires; `ToUnicode` decoded no character on a hosted runner (run 50533807586) |
+| Typed text from keystrokes on Windows | **unproven, with a fallback** | the hook fires, and `ToUnicode` decoded nothing on a hosted runner (run 50533807586). The recorder now falls back to the key's own character (letters, digits, space, punctuation) when the layout cannot answer, so a step says `Type "INVOICE 4821"` instead of saying nothing; no run has shown it yet |
 | Typed text read back off the field | **proven on Linux** | with the keystroke text stripped from the events, the guide still says `Type "Acme Studios"` |
 | Capture on Windows (GDI BitBlt) | **proven** | run 50533807586: a real 1024x768 desktop captured at 10 fps |
 | Mouse and keyboard hooks on Windows | **proven** | run 50533807586: a click landed within 12 px of where it was sent, and the keyboard callback fired |
