@@ -76,6 +76,25 @@
   .stag.warn{background:rgba(245,158,11,.12);color:#fcd34d}
   .foot{margin-top:auto;padding:18px 0;color:#5d6e88;font-size:12px;display:flex;gap:16px}
 </style>
+<script>
+  // The app's window has no console anyone can read. If this page throws, say
+  // so to the engine, which is where the failure will be looked for.
+  (function () {
+    var tok = new URLSearchParams(location.search).get('token');
+    if (!tok) return;
+    function report(msg) {
+      try {
+        fetch('/api/uierr?token=' + encodeURIComponent(tok), {method: 'POST', body: String(msg)}).catch(function () {});
+      } catch (e) {}
+    }
+    window.addEventListener('error', function (e) {
+      report((e.message || 'error') + ' at ' + (e.filename || '') + ':' + (e.lineno || 0));
+    });
+    window.addEventListener('unhandledrejection', function (e) {
+      report('unhandled rejection: ' + ((e.reason && e.reason.message) || e.reason));
+    });
+  })();
+</script>
 </head>
 <body dir="ltr" id="root">
   <aside class="side">

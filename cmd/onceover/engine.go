@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -31,6 +33,7 @@ type engine struct {
 	lastErr  string
 	uipos    [4]float64
 	haveUI   bool
+	pageErr  string
 }
 
 func newEngine(root, token string) *engine {
@@ -64,6 +67,23 @@ func (e *engine) routes(mux *http.ServeMux) {
 			out["error"] = e.lastErr
 		}
 		writeJSON(w, out)
+	})
+
+	// The page reports its own errors here. A script that fails to parse, or a
+	// handler that throws, leaves the window looking healthy and doing nothing.
+	mux.HandleFunc("/api/uierr", func(w http.ResponseWriter, r *http.Request) {
+		if !e.authed(w, r) {
+			return
+		}
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST only", http.StatusMethodNotAllowed)
+			return
+		}
+		b, _ := io.ReadAll(io.LimitReader(r.Body, 4096))
+		e.mu.Lock()
+		e.pageErr = strings.TrimSpace(string(b))
+		e.mu.Unlock()
+		writeJSON(w, map[string]any{"ok": true})
 	})
 
 	// The page says where its Record button is, in its own pixels. A person's
@@ -259,3 +279,10 @@ func fileExists(p string) bool {
 }
 
 var _ = json.Marshal
+
+// pageError is the last thing the page said about itself, if anything.
+func (e *engine) pageError() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.pageErr
+}

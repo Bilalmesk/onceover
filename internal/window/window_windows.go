@@ -143,7 +143,10 @@ var (
 	stage       = "starting"
 	currentOpts Options
 	pendingEnv  *comPtr
-	uiThreadID  uint32
+	// navHandler is held here so the garbage collector cannot take it while
+	// WebView2 still holds a pointer to it.
+	navHandler *handler
+	uiThreadID uint32
 )
 
 // comPtr is a COM interface pointer with a vtable we can index.
@@ -190,6 +193,8 @@ var (
 	iidUnknown = guidBytes("00000000-0000-0000-c000-000000000046")
 	iidEnvDone = guidBytes("4e8a3389-c9d8-4bd2-b6b5-124fee6cc14d")
 	iidCtlDone = guidBytes("6c4819f3-c9b7-4260-8127-c9f5bde7f68c")
+	// ICoreWebView2NavigationCompletedEventHandler, from WebView2.h.
+	iidNavDone = guidBytes("d33a35bf-1c49-4f98-93ab-006e0533fe1c")
 )
 
 // guidBytes turns the text form into the 16 bytes Windows compares, in the
@@ -556,13 +561,42 @@ func makeController() {
 			s.call(setIsZoomControlEnabled, 0)
 		}
 
+		// The handler goes on before the navigation starts. Waiting for a
+		// completion that was only subscribed to afterwards is how a window
+		// reports "navigated" for a page it never heard from again: Navigate
+		// returning S_OK means the request was accepted, nothing more.
+		navHandler = newHandler(iidNavDone, func(hr int32, args unsafe.Pointer) {
+			loaded, webErr := false, int32(-1)
+			if args != nil {
+				a := &comPtr{p: args}
+				var ok int32
+				if a.call(3, uintptr(unsafe.Pointer(&ok))) == 0 {
+					loaded = ok != 0
+				}
+				var st int32
+				if a.call(4, uintptr(unsafe.Pointer(&st))) == 0 {
+					webErr = st
+				}
+			}
+			if loaded {
+				setStage("page loaded")
+				signalReady(nil)
+				return
+			}
+			setStage(fmt.Sprintf("page failed to load (web error %d)", webErr))
+			signalReady(fmt.Errorf("the page did not load (web error %d): %s", webErr, currentOpts.URL))
+		})
+		var navToken uint64
+		if r := webview.call(wvAddNavDone, uintptr(navHandler.ptr()), uintptr(unsafe.Pointer(&navToken))); r < 0 {
+			signalReady(fmt.Errorf("AddNavigationCompleted: 0x%x", uint32(r)))
+			return
+		}
 		uri := utf16(currentOpts.URL)
 		if r := webview.call(wvNavigate, uintptr(unsafe.Pointer(uri))); r < 0 {
 			signalReady(fmt.Errorf("Navigate failed: 0x%x", uint32(r)))
 			return
 		}
-		setStage("navigated to " + currentOpts.URL)
-		signalReady(nil)
+		setStage("asked to navigate to " + currentOpts.URL)
 	})
 
 	if hwnd == 0 {

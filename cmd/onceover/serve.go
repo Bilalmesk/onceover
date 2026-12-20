@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/Bilalmesk/onceover/internal/project"
 )
@@ -62,7 +63,7 @@ func startEngine(dir, uiDir, addr string) (string, *http.Server, error) {
 	return fmt.Sprintf("http://%s/?token=%s", ln.Addr().String(), tok), srv, nil
 }
 
-func engineMux(root, uiDir, tok string) *http.ServeMux {
+func engineMux(root, uiDir, tok string) http.Handler {
 	authed := func(w http.ResponseWriter, r *http.Request) bool {
 		if r.URL.Query().Get("token") == tok {
 			return true
@@ -74,14 +75,30 @@ func engineMux(root, uiDir, tok string) *http.ServeMux {
 	mux := http.NewServeMux()
 	eng := newEngine(root, tok)
 	eng.routes(mux)
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/" {
-			http.NotFound(w, r)
+
+	// What the window's page asked for, in order. A page that fails to load a
+	// script, or a request that comes back 404, is invisible from the outside:
+	// the window opens, the page looks fine, and nothing happens. This is the
+	// record that turns that into a name.
+	rec := &reqLog{}
+	mux.HandleFunc("/api/log", func(w http.ResponseWriter, r *http.Request) {
+		if !authed(w, r) {
 			return
 		}
-		http.ServeFile(w, r, filepath.Join(uiDir, "app.html"))
+		writeJSON(w, map[string]any{"requests": rec.list(), "pageError": eng.pageError()})
 	})
-	mux.Handle("/ui/", http.StripPrefix("/ui/", http.FileServer(http.Dir(uiDir))))
+	// The window opens at "/", and the page asks for its own images relative to
+	// that, so "/" has to serve the page and everything else beside it. A 404
+	// here is not harmless: it is a broken picture in the app he opens.
+	uiFiles := http.FileServer(http.Dir(uiDir))
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			http.ServeFile(w, r, filepath.Join(uiDir, "app.html"))
+			return
+		}
+		uiFiles.ServeHTTP(w, r)
+	})
+	mux.Handle("/ui/", http.StripPrefix("/ui/", uiFiles))
 	mux.HandleFunc("/api/takes", func(w http.ResponseWriter, r *http.Request) {
 		if !authed(w, r) {
 			return
@@ -130,7 +147,49 @@ func engineMux(root, uiDir, tok string) *http.ServeMux {
 		}
 		http.ServeFile(w, r, path)
 	})
-	return mux
+	return rec.wrap(mux)
+}
+
+// reqLog keeps the last requests the engine answered, so a failure can say what
+// the page asked for and what it got instead of only that nothing arrived.
+type reqLog struct {
+	mu  sync.Mutex
+	all []string
+}
+
+func (l *reqLog) add(line string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.all = append(l.all, line)
+	if len(l.all) > 60 {
+		l.all = l.all[len(l.all)-60:]
+	}
+}
+
+func (l *reqLog) list() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := make([]string, len(l.all))
+	copy(out, l.all)
+	return out
+}
+
+type statusWriter struct {
+	http.ResponseWriter
+	code int
+}
+
+func (s *statusWriter) WriteHeader(code int) {
+	s.code = code
+	s.ResponseWriter.WriteHeader(code)
+}
+
+func (l *reqLog) wrap(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sw := &statusWriter{ResponseWriter: w, code: 200}
+		h.ServeHTTP(sw, r)
+		l.add(fmt.Sprintf("%s %s %d", r.Method, r.URL.Path, sw.code))
+	})
 }
 
 type takeRow struct {

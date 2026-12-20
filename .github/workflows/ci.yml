@@ -17,6 +17,19 @@ jobs:
       - run: go build ./...
       - run: go vet ./...
       - run: go test ./...
+      # The window's page, in a real browser: it must load, run its script and
+      # tell the app where its Record button is. This is the half of the proof
+      # that does not need Windows, so a page that stops working fails here in
+      # seconds instead of costing a Windows run.
+      - name: the page in a real browser
+        run: |
+          go build -o onceover ./cmd/onceover
+          mkdir -p /tmp/takes
+          ./onceover serve --dir /tmp/takes --ui ui --addr 127.0.0.1:7811 > /tmp/serve.log 2>&1 &
+          for i in $(seq 1 40); do grep -q token= /tmp/serve.log && break; sleep 0.25; done
+          url=$(grep -o 'http://[^ ]*token=[a-f0-9]*' /tmp/serve.log | head -1)
+          if [ -z "$url" ]; then echo "no engine url"; cat /tmp/serve.log; exit 1; fi
+          node scripts/pagecheck.mjs "$url"
 
   # The Windows layer is the part Linux cannot prove: screen capture through
   # GDI, and the low-level mouse and keyboard hooks. This job does not accept

@@ -60,7 +60,7 @@ func cmdUI(args []string) {
 					fmt.Printf("FAIL: window: %v\n", err)
 					os.Exit(1)
 				}
-				fmt.Println("window: created, WebView2 initialised, page navigated")
+				fmt.Println("window: created, WebView2 initialised, page loaded")
 				if *prove {
 					if err := proveFlow(url, *dir); err != nil {
 						fmt.Printf("FAIL: %v\n", err)
@@ -77,7 +77,7 @@ func cmdUI(args []string) {
 				// itself down during process exit.
 				window.Close()
 			case <-time.After(45 * time.Second):
-				fmt.Println("FAIL: window: WebView2 did not initialise within 45s")
+				fmt.Println("FAIL: window: the page did not finish loading within 45s")
 				os.Exit(1)
 			}
 		}()
@@ -113,6 +113,22 @@ func proveFlow(url, dir string) error {
 		return errors.New("the engine's url has no token")
 	}
 
+	// First, what the engine actually serves. If the page or its script is not
+	// there, that is the failure, and saying it now beats waiting forty seconds
+	// for a rectangle that cannot come.
+	for _, path := range []string{"/", "/ui/live.js"} {
+		_, code, err := apiGet(base, tok, path)
+		if err != nil {
+			fmt.Printf("prove: GET %s failed: %v\n", path, err)
+			continue
+		}
+		fmt.Printf("prove: GET %s -> %d\n", path, code)
+		if code != 200 {
+			dumpEngineLog(base, tok)
+			return fmt.Errorf("the window's engine does not serve %s (status %d)", path, code)
+		}
+	}
+
 	// The page reports where its button is as soon as it can; give it a moment
 	// and say so plainly if it never does.
 	var pos uiPos
@@ -131,9 +147,18 @@ func proveFlow(url, dir string) error {
 		time.Sleep(500 * time.Millisecond)
 	}
 	if !found {
+		dumpEngineLog(base, tok)
 		return errors.New("the page never said where its Record button is, so nothing was clicked")
 	}
 	fmt.Printf("prove: the page puts Record at %.0f,%.0f (%.0fx%.0f)\n", pos.X, pos.Y, pos.W, pos.H)
+	if b, code, err := apiGet(base, tok, "/api/log"); err == nil && code == 200 {
+		var l struct {
+			Requests []string `json:"requests"`
+		}
+		if json.Unmarshal(b, &l) == nil {
+			fmt.Printf("prove: the page asked for %d things: %v\n", len(l.Requests), l.Requests)
+		}
+	}
 
 	clickRecord := func() error {
 		// Ask again each time: the button widens when it says Stop 12s, and a
@@ -160,6 +185,7 @@ func proveFlow(url, dir string) error {
 		return err
 	}
 	if !waitFor(base, tok, 20*time.Second, func(s status) bool { return s.Recording }) {
+		dumpEngineLog(base, tok)
 		return errors.New("the click on Record did not start a recording")
 	}
 	fmt.Println("prove: recording started by the click")
@@ -310,4 +336,32 @@ func fileSize(p string) int64 {
 		return 0
 	}
 	return fi.Size()
+}
+
+// dumpEngineLog prints what the page asked the engine for and what the page
+// said about itself. Without this, a page that never runs looks exactly like a
+// click that missed.
+func dumpEngineLog(base, tok string) {
+	b, code, err := apiGet(base, tok, "/api/log")
+	if err != nil || code != 200 {
+		fmt.Printf("prove: could not read the engine's log (%v, status %d)\n", err, code)
+		return
+	}
+	var out struct {
+		Requests  []string `json:"requests"`
+		PageError string   `json:"pageError"`
+	}
+	if json.Unmarshal(b, &out) != nil {
+		fmt.Println("prove: the engine's log was not readable")
+		return
+	}
+	fmt.Println("prove: what the page asked for:")
+	for _, line := range out.Requests {
+		fmt.Println("  " + line)
+	}
+	if out.PageError != "" {
+		fmt.Println("prove: the page reported: " + out.PageError)
+	} else {
+		fmt.Println("prove: the page reported no errors of its own")
+	}
 }
