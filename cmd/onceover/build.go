@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/Bilalmesk/onceover/internal/camera"
 	"github.com/Bilalmesk/onceover/internal/demo"
@@ -68,6 +69,15 @@ func buildTake(dir string, o buildOptions) (int, error) {
 	if !o.Quiet {
 		fmt.Printf("take: %dx%d %dfps %.1fs, %d events\n", p.Take.Width, p.Take.Height,
 			p.Take.FPS, p.DurationMs()/1000, len(p.Events))
+		// When the take happened, and when this build is running, side by side.
+		// A guide carries the take's own date, and printing both is how a date
+		// that is a year out says which of the two is wrong.
+		recorded := "no start time"
+		if p.Take.Start > 0 {
+			recorded = time.Unix(0, p.Take.Start*int64(time.Millisecond)).Local().Format("2 January 2006 15:04")
+		}
+		fmt.Printf("take: recorded %s (%d ms), building now %s\n",
+			recorded, p.Take.Start, time.Now().Format("2 January 2006 15:04"))
 	}
 
 	o.report("reading the capture", 0, 0)

@@ -296,6 +296,17 @@ jobs:
               throw "the guide records the operator stopping the recording: $($s.title)"
             }
           }
+          # The guide carries when the take happened, not when the build ran. A
+          # date a unit or a timezone out fails here rather than in a picture.
+          $guide = Get-Content (Join-Path $out "guide.html") -Raw
+          $when = [DateTimeOffset]::FromUnixTimeMilliseconds([int64]$tk.start_epoch_ms).LocalDateTime
+          $want = $when.ToString("d MMMM yyyy", [Globalization.CultureInfo]::GetCultureInfo("en-GB"))
+          if ($guide -notmatch [regex]::Escape($want)) {
+            throw "the guide does not carry the take's own date ($want)"
+          }
+          if ($guide -match "1970") { throw "the guide printed a zero date" }
+          Write-Host "the guide's date is $want, which is when the take was recorded"
+
           Write-Host "the installed app recorded and built $($take.Name): clip $($clip.Length) bytes, $($steps.Count) named steps"
           & (Join-Path $target "uninstall.exe") --uninstall --silent
 

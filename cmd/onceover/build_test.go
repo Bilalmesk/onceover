@@ -3,9 +3,11 @@ package main
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Bilalmesk/onceover/internal/model"
 )
@@ -32,4 +34,61 @@ func TestBuildRefusesATakeWithNoEvents(t *testing.T) {
 	if !strings.Contains(err.Error(), "events.jsonl is empty") {
 		t.Fatalf("the error does not name the cause: %v", err)
 	}
+}
+
+// The guide carries the date of the take, not the date of the build: a guide is
+// a record of when something was done. This pins a take to a known instant and
+// reads the guide, so a formatter that is a unit or a timezone out fails here
+// instead of in a screenshot.
+func TestGuideCarriesTheTakesOwnDate(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("no ffmpeg on this machine")
+	}
+	dir := t.TempDir()
+	start := time.Date(2024, time.March, 5, 12, 0, 0, 0, time.UTC)
+	take := model.Take{Name: "dated", Width: 320, Height: 240, FPS: 10, DurationM: 1000,
+		Start: start.UnixMilli()}
+	b, _ := json.Marshal(take)
+	if err := os.WriteFile(filepath.Join(dir, "take.json"), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("ffmpeg", "-y", "-v", "error", "-f", "lavfi",
+		"-i", "testsrc=size=320x240:rate=10", "-frames:v", "10",
+		"-pix_fmt", "yuv420p", filepath.Join(dir, "source.mp4")).CombinedOutput(); err != nil {
+		t.Fatalf("making a capture: %v: %s", err, out)
+	}
+	evs := []model.Event{
+		{T: start.UnixMilli() + 200, Type: "click", X: 100, Y: 100, Button: 1, Name: "Text Editor"},
+		{T: start.UnixMilli() + 400, Type: "click", X: 140, Y: 120, Button: 1, Name: "Edit"},
+	}
+	if err := model.SaveEvents(filepath.Join(dir, "events.jsonl"), evs); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := buildTake(dir, buildOptions{Quiet: true, NoOCR: true, Only: "guide"}); err != nil {
+		t.Fatalf("building the guide: %v", err)
+	}
+	html, err := os.ReadFile(filepath.Join(dir, "out", "guide.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(html), "5 March 2024") {
+		t.Fatalf("the guide does not carry the take's date (5 March 2024); it says: %s", dateIn(string(html)))
+	}
+	if strings.Contains(string(html), "1970") {
+		t.Fatalf("the guide printed a zero date: %s", dateIn(string(html)))
+	}
+}
+
+// dateIn pulls the meta line out of a guide so a failure shows what it said.
+func dateIn(html string) string {
+	i := strings.Index(html, `class="meta"`)
+	if i < 0 {
+		return "(no meta line)"
+	}
+	j := strings.Index(html[i:], "</div>")
+	if j < 0 {
+		return html[i:]
+	}
+	return html[i : i+j]
 }
