@@ -152,3 +152,35 @@ func TestTheWindowBoundClampsTheFirstShot(t *testing.T) {
 		t.Fatalf("without a window bound the shot starts at %d ms, want 1720", shots[0].From)
 	}
 }
+
+// The card's pixel budget, both sides of it: a crop that would be blown up past
+// the limit is widened instead, and a crop already inside the budget is left
+// exactly where the framing put it. The second case is the one that catches a
+// cap applied to everything.
+func TestCropWidensPastTheCardBudgetAndLeavesTheRestAlone(t *testing.T) {
+	// A 686-pixel-wide window drawn into a 684-pixel-wide card: the card is the
+	// window at 1:1, so a step that pushes in is always an enlargement.
+	const vw, vh, cardW = 686, 492, 684
+	opt := Options{CardWidth: cardW}
+	opt.defaults()
+
+	tight := Action{N: 1, X: 300, Y: 200, Rect: [4]int{280, 190, 40, 24}}
+	got := Crop(tight, vw, vh, opt)
+	want := int(float64(cardW) / MaxUpscale)
+	if got[2] < want {
+		t.Fatalf("a tight crop is %d wide, which would be enlarged past %.1fx to fill a %d card; wanted at least %d",
+			got[2], MaxUpscale, cardW, want)
+	}
+	if scale := float64(cardW) / float64(got[2]); scale > MaxUpscale+0.001 {
+		t.Fatalf("the crop is still enlarged %.2fx", scale)
+	}
+
+	// A wide control is inside the budget already and must not be touched: the
+	// crop with the budget and the crop without it are the same rectangle.
+	wide := Action{N: 2, X: 300, Y: 200, Rect: [4]int{100, 100, 500, 300}}
+	capped := Crop(wide, vw, vh, opt)
+	uncapped := Crop(wide, vw, vh, Options{})
+	if capped != uncapped {
+		t.Fatalf("a crop already inside the budget was changed: %v with the budget, %v without", capped, uncapped)
+	}
+}

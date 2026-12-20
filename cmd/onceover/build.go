@@ -97,7 +97,12 @@ func buildTake(dir string, o buildOptions) (int, error) {
 	// used for both the trim and the shots: the clip begins on the whole window
 	// a beat before the first action, and each step holds its crop for the
 	// action and a moment after it.
-	stepOpt := stepcut.Options{Open: 480, Lead: 220, Tail: 700, PullBack: 260}
+	// The card's width is what a step is drawn into, so it is the budget the
+	// zoom is capped by: computed here, before the shots, from the same
+	// function that lays the clip out.
+	outW, outH := clipSize(p.Take.Width, p.Take.Height)
+	_, _, cardW, _ := render.CardGeometry(p.Take.Width, p.Take.Height, outW, outH, 30)
+	stepOpt := stepcut.Options{Open: 480, Lead: 220, Tail: 700, PullBack: 260, CardWidth: cardW}
 	// The clip never opens on a window that is not the take's. The take's own
 	// events say when its window came to the front, and everything before that
 	// is somebody else's screen.
