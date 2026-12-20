@@ -90,6 +90,28 @@ func engineMux(root, uiDir, tok string) http.Handler {
 	// The window opens at "/", and the page asks for its own images relative to
 	// that, so "/" has to serve the page and everything else beside it. A 404
 	// here is not harmless: it is a broken picture in the app he opens.
+	// Types are set here rather than sniffed. A script served with a type the
+	// renderer will not execute is refused silently: the request succeeds, the
+	// script never runs, and nothing anywhere says why.
+	typed := func(h http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch strings.ToLower(filepath.Ext(r.URL.Path)) {
+			case ".js", ".mjs":
+				w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+			case ".css":
+				w.Header().Set("Content-Type", "text/css; charset=utf-8")
+			case ".html", ".htm", "":
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			case ".png":
+				w.Header().Set("Content-Type", "image/png")
+			case ".svg":
+				w.Header().Set("Content-Type", "image/svg+xml")
+			case ".json":
+				w.Header().Set("Content-Type", "application/json")
+			}
+			h.ServeHTTP(w, r)
+		})
+	}
 	uiFiles := http.FileServer(http.Dir(uiDir))
 	noStore := func(h http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -109,9 +131,9 @@ func engineMux(root, uiDir, tok string) http.Handler {
 			})).ServeHTTP(w, r)
 			return
 		}
-		noStore(uiFiles).ServeHTTP(w, r)
+		typed(noStore(uiFiles)).ServeHTTP(w, r)
 	})
-	mux.Handle("/ui/", http.StripPrefix("/ui/", noStore(uiFiles)))
+	mux.Handle("/ui/", http.StripPrefix("/ui/", typed(noStore(uiFiles))))
 	mux.HandleFunc("/api/takes", func(w http.ResponseWriter, r *http.Request) {
 		if !authed(w, r) {
 			return

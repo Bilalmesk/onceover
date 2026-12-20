@@ -197,6 +197,28 @@ func proveFlow(url, dir, uiDir string) (string, error) {
 	fmt.Printf("prove: live.js on disk: %d bytes, sha256 %s (%v)\n", len(onDisk), shortHash(onDisk), diskErr)
 	fmt.Printf("prove: live.js served: %d bytes, sha256 %s (status %d, %v)\n", len(served), shortHash(served), servedCode, servedErr)
 	fmt.Printf("prove: the served script is the one on disk: %v\n", string(served) == string(onDisk))
+	// The headers, and the bytes as they arrive over the wire, because a body
+	// that is truncated or typed wrongly shows up here and not in a hash of the
+	// file on disk.
+	if hdr, code, err := apiHeaders(base, tok, "/ui/live.js"); err == nil {
+		fmt.Printf("prove: /ui/live.js headers (status %d):\n", code)
+		for _, k := range []string{"Content-Type", "Content-Length", "Transfer-Encoding", "Cache-Control", "X-Content-Type-Options"} {
+			fmt.Printf("prove:   %s: %s\n", k, hdr.Get(k))
+		}
+	} else {
+		fmt.Printf("prove: could not read the headers: %v\n", err)
+	}
+	if len(served) > 0 {
+		first, last := served, served
+		if len(first) > 80 {
+			first = first[:80]
+		}
+		if len(last) > 80 {
+			last = last[len(last)-80:]
+		}
+		fmt.Printf("prove: served body starts: %q\n", string(first))
+		fmt.Printf("prove: served body ends:   %q\n", string(last))
+	}
 	fmt.Printf("prove: served script has the wiring: reportProblem=%v ocLive=%v reportRect=%v\n",
 		strings.Contains(string(served), "reportProblem"),
 		strings.Contains(string(served), "__ocLive"),
@@ -216,6 +238,8 @@ func proveFlow(url, dir, uiDir string) (string, error) {
 		{"scriptSrcs", "JSON.stringify([].map.call(document.scripts, function (s) { return s.src || ('inline:' + s.textContent.length); }))"},
 		{"counters", "typeof window.__ocCounts"},
 		{"liveMarker", "String(window.__ocLive)"},
+		{"contentType", "document.contentType"},
+		{"userAgent", "navigator.userAgent"},
 		{"scriptLoads", "JSON.stringify(performance.getEntriesByType('resource').filter(function (e) { return /live\\.js/.test(e.name); }).map(function (e) { return {status: e.responseStatus, ms: Math.round(e.duration), bytes: e.transferSize}; }))"},
 		{"scriptTag", "JSON.stringify([].map.call(document.scripts, function (s) { return {src: s.src, type: s.type, async: s.async, defer: s.defer}; }))"},
 		{"bodyHead", "document.body ? document.body.innerHTML.slice(0, 120).replace(/\\s+/g, ' ') : 'none'"},
@@ -662,4 +686,17 @@ func dumpEngineLog(base, tok string) {
 func shortHash(b []byte) string {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])[:12]
+}
+
+// apiHeaders fetches a path and returns its response headers without reading the
+// body into the caller's hands.
+func apiHeaders(base, tok, path string) (http.Header, int, error) {
+	c := &http.Client{Timeout: 15 * time.Second}
+	r, err := c.Get(base + path + "?token=" + tok)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer r.Body.Close()
+	_, _ = io.Copy(io.Discard, r.Body)
+	return r.Header, r.StatusCode, nil
 }
