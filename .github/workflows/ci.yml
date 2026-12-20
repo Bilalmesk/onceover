@@ -8,6 +8,13 @@ on:
 permissions:
   contents: read
 
+# Two pushes in quick succession used to mean two runs racing for the same
+# release: one deleting what the other had just published. They queue now, and
+# the release job itself only publishes from the tip of main.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   linux:
     runs-on: ubuntu-22.04
@@ -144,6 +151,14 @@ jobs:
           if (Test-Path cmd/installer/payload/ui) { Remove-Item -Recurse -Force cmd/installer/payload/ui }
           Copy-Item -Recurse ui cmd/installer/payload/ui
           go build -ldflags "-X main.version=0.1.0" -o Onceover-Setup.exe ./cmd/installer
+          # The hash of the file this job is about to install. The release job
+          # publishes an installer and has to publish this one: "the same commit,
+          # so almost certainly the same program" is exactly what this project is
+          # not allowed to be.
+          $hash = (Get-FileHash Onceover-Setup.exe -Algorithm SHA256).Hash.ToLower()
+          Write-Host "the installer this job installs is $hash"
+          New-Item -ItemType Directory -Force built-from-the-window | Out-Null
+          Set-Content -Path built-from-the-window/installer.sha256 -Value $hash -NoNewline
 
       - name: install, run, uninstall
         shell: pwsh
@@ -151,6 +166,14 @@ jobs:
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
           $target = Join-Path $env:LOCALAPPDATA "Programs\Onceover"
+          # The installer that is run here is the one the build step hashed. The
+          # release job publishes a file with that same hash, so the chain from
+          # built to run to published is one set of bytes rather than a hope that
+          # two builds of one commit came out the same.
+          $want = Get-Content built-from-the-window\installer.sha256 -Raw
+          $got = (Get-FileHash Onceover-Setup.exe -Algorithm SHA256).Hash.ToLower()
+          Write-Host "installing $got"
+          if ($want -ne $got) { throw "the installer about to be run is not the one just built: $got, wanted $want" }
           .\Onceover-Setup.exe --silent
           if ($LASTEXITCODE -ne 0) { throw "installer exited $LASTEXITCODE" }
           if (-not (Test-Path (Join-Path $target "onceover.exe"))) { throw "app not installed" }
@@ -416,6 +439,27 @@ jobs:
         run: |
           set -euo pipefail
           ls -l Onceover-Setup.exe
+          # Only the commit that is the tip of main publishes. A superseded run
+          # still builds and still keeps its artifact, so its take can be read -
+          # it just does not stand on the release, and the tag can never be a
+          # commit behind main.
+          git fetch -q origin main
+          tip=$(git rev-parse origin/main)
+          if [ "$GITHUB_SHA" != "$tip" ]; then
+            echo "superseded by ${tip:0:7}: nothing published from ${GITHUB_SHA:0:7}"
+            exit 0
+          fi
+          # The installer that goes up is the one the install step ran. That is
+          # checked, not assumed: the windows job records the hash of the file it
+          # installed, and this file has to be that file.
+          want=$(cat built-from-the-window/installer.sha256)
+          got=$(sha256sum Onceover-Setup.exe | cut -d' ' -f1)
+          echo "installed by the windows job: $want"
+          echo "about to be published:       $got"
+          if [ "$want" != "$got" ]; then
+            echo "refusing to publish an installer that was never run"
+            exit 1
+          fi
           # The release is deleted and made again on every build, so the tag,
           # the notes and the binary always belong to the same commit. An asset
           # overwritten under an old tag is a release that lies about what it is.
@@ -424,5 +468,6 @@ jobs:
             --title "Onceover 0.1.0" \
             --notes-file docs/release-notes-0.1.0.md \
             Onceover-Setup.exe
+          echo "published ${GITHUB_SHA:0:7} with $got"
           gh release view v0.1.0 --repo "$GITHUB_REPOSITORY" --json url,assets \
             -q '"the installer is at " + .url, (.assets[] | "  " + .name + "  " + (.size|tostring) + " bytes")'
