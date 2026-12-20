@@ -32,3 +32,32 @@ func Cut(title string, cut, drawn [4]int) string {
 	return fmt.Sprintf("crop: the task happened in %q; the take is %d,%d %dx%d (the window as drawn is %d,%d %dx%d)",
 		title, cut[0], cut[1], cut[2], cut[3], drawn[0], drawn[1], drawn[2], drawn[3])
 }
+
+// Edge is the take's own left edge, checked against the pixels beside it.
+//
+// A window's border does not continue the desktop behind it, so a region whose
+// edge matches the column outside it on most rows is carrying a strip of the
+// desktop into the take. The line says which of the three happened - the edge
+// was the window's, it was the desktop and was moved in, or it is still the
+// desktop - because a take that is four pixels wide of the window is invisible
+// in every screenshot of it and wrong in every clip.
+func Edge(asked, used [4]int, moved, percent int) string {
+	switch {
+	case moved == 0:
+		return fmt.Sprintf("crop: the take's left edge is the window's own at x=%d (the column outside it differs on %d%% of rows)",
+			used[0], 100-percent)
+	case percent < 90:
+		return fmt.Sprintf("crop: the take's left edge was the desktop, so it moved in %d px to x=%d (asked for x=%d; the column outside it now differs on %d%% of rows)",
+			moved, used[0], asked[0], 100-percent)
+	default:
+		return fmt.Sprintf("crop: the take's left edge is still the desktop after %d px at x=%d (the column outside it matches on %d%% of rows)",
+			moved, used[0], percent)
+	}
+}
+
+// EdgeUnknown is the same check when it could not be made at all. It says so
+// rather than printing nothing: a check that silently does not run is how a
+// strip of wallpaper survives a release.
+func EdgeUnknown(err error) string {
+	return fmt.Sprintf("crop: the take's left edge was not checked: %v", err)
+}

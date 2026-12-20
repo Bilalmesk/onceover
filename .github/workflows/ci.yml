@@ -456,6 +456,18 @@ jobs:
           $drawn = [regex]::Matches($log, 'crop: the window is at (-?\d+),(-?\d+) (\d+)x(\d+) as drawn') |
                    Select-Object -Last 1
           if (-not $drawn) { throw "the prove did not print the window's drawn rectangle" }
+
+          # The take's own left edge, checked against the pixels beside it: a
+          # window's border does not continue the wallpaper, so a region whose
+          # edge matches the column outside it is carrying a strip of the
+          # desktop into the take. Four columns is invisible in every
+          # screenshot of the clip and wrong in every clip.
+          $edge = Select-String -Path $proveLog -Pattern "crop: the take's left edge" | Select-Object -Last 1
+          if (-not $edge) { throw "the prove never said where the take's left edge came from" }
+          Write-Host $edge.Line
+          if ($edge.Line -notmatch "the window's own" -and $edge.Line -notmatch "moved in") {
+            throw "the take's left edge is the desktop, not the window: $($edge.Line)"
+          }
           $dx = [int]$drawn.Groups[1].Value; $dy = [int]$drawn.Groups[2].Value
           $dw = [int]$drawn.Groups[3].Value; $dh = [int]$drawn.Groups[4].Value
           # Everything that reads a number out of the log or out of the clip is

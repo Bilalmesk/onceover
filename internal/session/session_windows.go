@@ -64,6 +64,16 @@ func (s *Session) Stop() (*model.Take, error) {
 	// is not known until they start working in it. By now it is: the artifact
 	// should be of that window, not of the wallpaper and the taskbar around it.
 	region, found := targetWindow(evs)
+	// The rectangle comes from where Windows says the window is now, and the
+	// frames were taken while the person worked. Those can disagree by a few
+	// pixels - a window that moved, a frame bound that rounds - and a crop that
+	// is a few pixels wide carries a strip of the desktop into a video of
+	// somebody's work. So the take's own left edge is checked against the
+	// pixels beside it, and moved inwards when it is the desktop.
+	region, edgeLine := checkLeftEdge(s.dir, region, found)
+	if edgeLine != "" {
+		fmt.Println(edgeLine)
+	}
 	// The events go in as they came out of the recorder. Reading them back off
 	// disk here is how a missing write became a take with no crop: the file the
 	// cut looked for had never been created, because this is where it would have
@@ -88,6 +98,33 @@ func (s *Session) Stop() (*model.Take, error) {
 		fmt.Printf("crop: %v is not a usable region of the capture, so the take stays the whole screen\n", region)
 	}
 	return take, nil
+}
+
+// checkLeftEdge moves a region inwards until its left edge is the window's own,
+// and returns the line that says what it found. It moves in twos, because the
+// encoder cannot take an odd width, and it gives up rather than eating the
+// window when the check never comes back clean.
+func checkLeftEdge(dir string, region [4]int, found bool) ([4]int, string) {
+	if !found || region[2] <= 0 {
+		return region, ""
+	}
+	asked := region
+	percent, err := capture.LeftEdgePercent(dir, region)
+	if err != nil {
+		return region, logline.EdgeUnknown(err)
+	}
+	moved := 0
+	for percent >= 90 && moved < 6 && region[2] > 320 {
+		region[0] += 2
+		region[2] -= 2
+		moved += 2
+		p, err := capture.LeftEdgePercent(dir, region)
+		if err != nil {
+			return region, logline.EdgeUnknown(err)
+		}
+		percent = p
+	}
+	return region, logline.Edge(asked, region, moved, percent)
 }
 
 // targetTitle is the window the person spent the take in: the title that was in

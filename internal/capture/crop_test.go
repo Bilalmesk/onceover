@@ -153,3 +153,43 @@ func TestTheCutStaysInsideTheWindow(t *testing.T) {
 		t.Fatalf("an odd origin moved the cut outside the window: %v", got)
 	}
 }
+
+// The left edge of a take is the window's own border, not a strip of whatever
+// was behind the window. This is the measurement that says which: a window's
+// border does not continue the desktop beside it, so a region whose edge column
+// matches the column outside it on most rows is carrying the desktop.
+func TestLeftEdgePercentSeesTheDesktopBehind(t *testing.T) {
+	ff, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("no ffmpeg on this machine")
+	}
+	dir := t.TempDir()
+	// A flat background for the first 40 columns - the "desktop" - and a
+	// different colour after it, which stands in for the window.
+	if out, err := exec.Command(ff, "-y", "-v", "error", "-f", "lavfi",
+		"-i", "color=c=red:size=320x240:rate=10",
+		"-vf", "drawbox=x=40:y=0:w=280:h=240:color=blue:t=fill",
+		"-frames:v", "2", "-pix_fmt", "yuv420p",
+		filepath.Join(dir, "source.mp4")).CombinedOutput(); err != nil {
+		t.Fatalf("making a capture: %v: %s", err, out)
+	}
+
+	// Starting inside the desktop: every row matches the column outside it.
+	desktop, err := LeftEdgePercent(dir, [4]int{20, 0, 100, 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if desktop < 90 {
+		t.Fatalf("a region starting on the desktop matched on only %d%% of rows", desktop)
+	}
+
+	// Starting on the window's own edge: the column outside is the desktop and
+	// the column inside is the window, so almost no row matches.
+	window, err := LeftEdgePercent(dir, [4]int{40, 0, 100, 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if window > 10 {
+		t.Fatalf("a region starting on the window matched the desktop on %d%% of rows", window)
+	}
+}

@@ -257,3 +257,54 @@ func lastLine(b []byte) string {
 	}
 	return s
 }
+
+// LeftEdgePercent reports, for one row after another, how often the column at
+// the left edge of a region is the same colour as the column just outside it.
+//
+// A window's own border does not continue the desktop behind it, so a low
+// number means the region starts on the window. A high number means the region
+// starts on whatever is behind the window - the wallpaper, the taskbar, a
+// console - and the take is carrying a strip of somebody's screen. That is the
+// defect this measures: four columns of wallpaper at the edge of a clip that
+// every screenshot of it hides, because the guide crops to the control and
+// never shows the frame.
+func LeftEdgePercent(dir string, region [4]int) (int, error) {
+	if region[0] < 2 || region[2] < 1 || region[3] < 1 {
+		return 0, fmt.Errorf("no column outside %v to compare with", region)
+	}
+	ff, err := ffmpegTool()
+	if err != nil {
+		return 0, err
+	}
+	// A yuv420p source cannot be cropped at an odd column - the chroma is
+	// halved - so the strip starts at an even column and the two columns that
+	// matter are picked out by index instead: the one just outside the region,
+	// and the region's own first column.
+	outside := region[0] - 1
+	x0 := outside
+	if x0%2 != 0 {
+		x0--
+	}
+	idx := outside - x0
+	cmd := exec.Command(ff, "-v", "error", "-i", filepath.Join(dir, "source.mp4"),
+		"-frames:v", "1",
+		"-vf", fmt.Sprintf("crop=4:%d:%d:0", region[3], x0),
+		"-f", "rawvideo", "-pix_fmt", "rgb24", "-")
+	out, err := cmd.Output()
+	if err != nil {
+		return 0, fmt.Errorf("read the frame's edge: %w", err)
+	}
+	const row = 4 * 3
+	if len(out) < row*region[3] {
+		return 0, fmt.Errorf("the edge strip is %d bytes, wanted %d", len(out), row*region[3])
+	}
+	same := 0
+	for y := 0; y < region[3]; y++ {
+		a := out[y*row+idx*3 : y*row+idx*3+3]
+		b := out[y*row+(idx+1)*3 : y*row+(idx+1)*3+3]
+		if a[0] == b[0] && a[1] == b[1] && a[2] == b[2] {
+			same++
+		}
+	}
+	return same * 100 / region[3], nil
+}
