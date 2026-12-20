@@ -18,6 +18,18 @@
     return body;
   }
 
+  // If one of this page's own actions fails, say so to the engine. A caught
+  // exception never reaches window.onerror, so without this the app's window
+  // can fail silently and look exactly like a click that missed.
+  function reportProblem(where, e) {
+    try {
+      fetch('/api/uierr?token=' + encodeURIComponent(token), {
+        method: 'POST',
+        body: where + ': ' + ((e && e.message) || e),
+      }).catch(function () {});
+    } catch (_) {}
+  }
+
   function setText(key, text) {
     const el = document.querySelector(`[data-s="${key}"]`);
     if (el) el.textContent = text;
@@ -159,6 +171,7 @@
         timer = setInterval(pollWhileRecording, 1000);
       } catch (e) {
         setText('takeMeta', e.message);
+        reportProblem('record button', e);
         setRecording(false);
         if (timer) { clearInterval(timer); timer = null; }
       }

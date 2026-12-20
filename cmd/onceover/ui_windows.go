@@ -311,16 +311,25 @@ func proveFlow(url, dir string) (string, error) {
 	// page's own click path and everything behind it, and nothing about a
 	// mouse on the glass.
 	pressInPage := func() error {
+		// The answer says whether the button has a handler at all and what the
+		// page's own status line says a moment later: the handler reports its
+		// failures there, and a caught exception reaches no other place.
 		const js = `(function () {
   var b = document.querySelector('.rec');
-  if (!b) return 'no button';
+  if (!b) return Promise.resolve('no button');
+  var has = typeof b.onclick === 'function';
   var r = b.getBoundingClientRect();
   var o = {bubbles: true, cancelable: true, view: window,
            clientX: r.x + r.width / 2, clientY: r.y + r.height / 2, button: 0};
   ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'].forEach(function (t) {
     b.dispatchEvent(new MouseEvent(t, o));
   });
-  return 'dispatched';
+  return new Promise(function (resolve) {
+    setTimeout(function () {
+      var m = document.querySelector('[data-s="takeMeta"]');
+      resolve(JSON.stringify({handler: has, meta: m ? m.textContent : 'none'}));
+    }, 900);
+  });
 })()`
 		out, err := window.Eval(js, 5*time.Second)
 		if err != nil {
@@ -351,6 +360,22 @@ func proveFlow(url, dir string) (string, error) {
 				return m.name, nil
 			}
 			fmt.Printf("prove: %s with %s did nothing\n", what, m.name)
+			if b, code, err := apiGet(base, tok, "/api/log"); err == nil && code == 200 {
+				var l struct {
+					Requests  []string `json:"requests"`
+					PageError string   `json:"pageError"`
+				}
+				if json.Unmarshal(b, &l) == nil {
+					from := len(l.Requests) - 8
+					if from < 0 {
+						from = 0
+					}
+					fmt.Printf("prove:   last requests: %v\n", l.Requests[from:])
+					if l.PageError != "" {
+						fmt.Printf("prove:   the page reported: %s\n", l.PageError)
+					}
+				}
+			}
 		}
 		return "", fmt.Errorf("nothing could %s", what)
 	}
