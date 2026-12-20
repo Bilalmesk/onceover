@@ -134,7 +134,7 @@ func buildTake(dir string, o buildOptions) (int, error) {
 	// quietly, and a number a check depends on cannot be silent. Quiet is for
 	// the window's own progress, not for the facts the proof is made of.
 	if off != 0 {
-		fmt.Printf("clock: the video is %.1fs behind the events; every step's moment moved back by that much\n", float64(off)/1000)
+		fmt.Printf("clock: the events are stamped %.1fs after the picture shows them; every step's moment moved back by that much\n", float64(off)/1000)
 	}
 	from := firstTaskMs(p) - float64(stepOpt.Open) - float64(off)
 	// The timeline starts where the clip does. Cutting the clip but not the

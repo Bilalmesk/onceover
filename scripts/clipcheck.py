@@ -177,7 +177,7 @@ def frame_diffs(clip, card, size=32):
     """How much the card's picture changes from one frame to the next.
 
     The clock correction is open-loop: the build measures how far the video is
-    behind the events, applies it, and nothing checks the result. This is the
+    ahead of the picture, applies it, and nothing checks the result. This is the
     closed loop - it reads the picture instead of the build's own claim. Each
     frame is reduced to a 32x32 grey thumbnail of the card and compared with
     the frame before it, so the answer is about what a person would see change
@@ -443,7 +443,7 @@ def main(argv):
             shot is not None and first is not None and abs(first - shot) <= 35,
             "frame 0 card %.3f against the picture's %.3f" % (first if first is not None else -1, shot or -1))
 
-    # The closed loop. The build measures how far the video is behind the
+    # The closed loop. The build measures how far the events run ahead of the
     # events, adds that to every step's moment and prints where each step then
     # sits in the source. This reads the source instead of the build's claim:
     # where does the picture around the click actually change, against where

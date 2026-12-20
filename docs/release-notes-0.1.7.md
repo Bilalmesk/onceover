@@ -5,16 +5,18 @@ picture instead of against the build's own word.
 
 ## What was wrong
 
-The build measured how far the video is behind the events, moved the clip's
-trim and the steps' timeline by that much, and then looked the steps up with
-the *uncorrected* event time. The two cancelled exactly: every offset produced
+The build measured how far the event stamps run ahead of the picture, moved the
+clip's trim and the steps' timeline by that much, and then looked the steps up
+with the *uncorrected* event time. The two cancelled exactly: every offset produced
 the same frame under a step's moment, so the correction had never done anything
 since it was added. Measured, not argued - at a 240 ms offset the trim moved to
 source 2398 and the step to 720 ms into the clip, and the source frame under
 the step's moment stayed at 3118.
 
-The direction was wrong too. The video is behind the events, so the frame
-showing an event stamped `t` is the one at source `t + offset`, not `t - offset`.
+The direction is the one the clock itself measures: the offset is event time
+minus video time, so the frame showing an event stamped `t` is the one at source
+`t - offset`. One of the two commits that fixed this got that backwards, and the
+test written when the offset was first added caught it in a single run.
 
 ## What it does now
 

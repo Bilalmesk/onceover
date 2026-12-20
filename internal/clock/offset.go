@@ -1,5 +1,5 @@
-// Package clock measures how far a recording's video is behind the take's own
-// event clock.
+// Package clock measures how far a recording's event stamps run ahead of the
+// picture it recorded.
 //
 // The two are not the same clock. The events are stamped when they happen; the
 // video's first frame is whenever the encoder started writing, which on Windows
@@ -31,7 +31,7 @@ func probe(source string) (int, int, error) {
 	return w, h, nil
 }
 
-// Measure returns how many milliseconds the video's time is behind the event
+// Measure returns how many milliseconds the event clock runs ahead of the video
 // clock, given the event time at which the take's window came to the front.
 //
 // It finds that moment in the video rather than trusting a constant: the
