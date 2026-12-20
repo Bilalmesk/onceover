@@ -85,7 +85,7 @@ The proof table, the run numbers and the story of what the Windows runner taught
 
 ## What is next
 
-- **A take you can run again.** A take is a script as much as a recording: it knows each step's moment, its control and its name. Replaying it against the live app turns "is this guide still true?" into a list - step 4 no longer finds "New invoice" - which is the thing a screen recorder cannot tell you today. The design, including what a step expects to see without recording the whole app state, is in [`docs/replay.md`](docs/replay.md).
+- **A take you can run again.** A take is a script as much as a recording: it knows each step's moment, its control and its name. Replaying it against the live app turns "is this guide still true?" into a list - step 4 no longer finds "New invoice" - which is the thing a screen recorder cannot tell you today. The design is written ([`docs/replay.md`](docs/replay.md)) and the first slice exists: the resolution rules, the report, and the rule for a name that carries data like an invoice number. What is not built yet is the live-window side of it and the actions.
 - **Higher-DPI capture.** The zoom is soft because the crop is taken from the capture at native pixels and blown up: a 686x492 window gives a 312x175 crop at the 2.2x limit. Windows will give the pixels if the capture asks for them, and a step that is not close enough to read the control is not doing its job, so this is a fix rather than a limitation to live with.
 - **Marking a field as private**, so a take of a form can blur what it should. The engine can blur; nothing marks a field yet.
 - **The Arabic**, reviewed by a native speaker from `docs/arabic-review.md`.
