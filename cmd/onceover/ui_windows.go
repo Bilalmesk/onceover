@@ -51,7 +51,10 @@ func cmdUI(args []string) {
 	defer srv.Close()
 
 	ready := make(chan error, 1)
-	profile := filepath.Join(os.TempDir(), "onceover-webview")
+	// One profile per run. A shared profile lets a browser process from an
+	// earlier run of the app outlive it, and a window of that run then sits
+	// over this one's: a click at the right point lands in the wrong app.
+	profile := filepath.Join(os.TempDir(), fmt.Sprintf("onceover-webview-%d", os.Getpid()))
 	if err := os.MkdirAll(profile, 0o755); err != nil {
 		fatal(err.Error())
 	}
@@ -86,6 +89,8 @@ func cmdUI(args []string) {
 			}
 		}()
 	}
+
+	defer func() { _ = os.RemoveAll(profile) }()
 
 	err = window.Run(window.Options{
 		Title: "Onceover", URL: url,
@@ -154,6 +159,17 @@ func proveFlow(url, dir string) error {
 	}
 	if tok == "" {
 		return errors.New("the engine's url has no token")
+	}
+
+	// What else is on the desktop, and whose it is. A stale copy of this app
+	// sitting over the point is invisible from inside the app and turns a click
+	// into a mystery; this makes it a line in the log.
+	for _, filter := range []string{"onceover", "msedgewebview2"} {
+		wins := window.TopWindows(filter)
+		fmt.Printf("prove: windows of %q: %d\n", filter, len(wins))
+		for _, w := range wins {
+			fmt.Println("prove:   " + w)
+		}
 	}
 
 	// Ask the page what it is, rather than waiting for it to volunteer
@@ -228,18 +244,31 @@ func proveFlow(url, dir string) error {
 		fmt.Printf("prove: foreground=%v active=0x%x focus=0x%x child=0x%x focusOnPage=%v setFocusOK=%v setFocusErr=%d\n",
 			fr.Foreground, fr.Active, fr.Focus, fr.Child, fr.OnPage, fr.SetFocusOK, fr.SetFocusErr)
 
-		under, class, title, pid := window.WindowUnder(x, y)
-		fmt.Printf("prove: the window under %d,%d is 0x%x %s %q pid %d (ours is pid %d)\n",
-			x, y, under, class, title, pid, os.Getpid())
+		under, class, title, pid, image := window.WindowUnder(x, y)
+		fmt.Printf("prove: the window under %d,%d is 0x%x %s %q pid %d (%s), ours is pid %d\n",
+			x, y, under, class, title, pid, image, os.Getpid())
 		if !window.IsOurWindow(under) {
-			// Something is in front of the app. Bring it above everything and
-			// look again rather than clicking into a window we do not own.
-			fmt.Println("prove: that is not our window; putting the app on top and looking again")
+			// Something is in front of the app. Put ours above everything, move
+			// it to a corner nothing else was left in, and look again rather
+			// than clicking into a window we do not own.
+			fmt.Println("prove: that is not our window; moving ours to the corner and putting it on top")
+			window.MoveTo(0, 0, g.Window[2], g.Window[3])
 			window.SetTopmost(true)
-			time.Sleep(400 * time.Millisecond)
+			time.Sleep(500 * time.Millisecond)
 			window.FocusPageNow()
-			under, class, title, pid = window.WindowUnder(x, y)
-			fmt.Printf("prove: now the window under %d,%d is 0x%x %s %q pid %d\n", x, y, under, class, title, pid)
+			if ng, ok := window.PageRect(); ok {
+				g = ng
+				x = g.OriginX + int(cssX*g.Scale)
+				y = g.OriginY + int(cssY*g.Scale)
+			}
+			under, class, title, pid, image = window.WindowUnder(x, y)
+			fmt.Printf("prove: now the window under %d,%d is 0x%x %s %q pid %d (%s)\n", x, y, under, class, title, pid, image)
+			if !window.IsOurWindow(under) {
+				// Clicking into another process reports "the click missed" when
+				// the truth is "the click hit something else". Refuse, and say
+				// what it hit.
+				return fmt.Errorf("the click would land in another window: 0x%x %s %q in pid %d (%s), not ours", under, class, title, pid, image)
+			}
 		}
 
 		fmt.Printf("prove: before the click, the page has %s there, hasFocus=%s, pointers=%s\n",
@@ -250,8 +279,8 @@ func proveFlow(url, dir string) error {
 		time.Sleep(500 * time.Millisecond)
 		cx, cy, _ = window.CursorPos()
 		fmt.Printf("prove: the pointer is at %d,%d after the click\n", cx, cy)
-		after, aclass, _, apid := window.WindowUnder(cx, cy)
-		fmt.Printf("prove: after the click the window under the pointer is 0x%x %s pid %d\n", after, aclass, apid)
+		after, aclass, _, apid, aimg := window.WindowUnder(cx, cy)
+		fmt.Printf("prove: after the click the window under the pointer is 0x%x %s pid %d (%s)\n", after, aclass, apid, aimg)
 		fmt.Printf("prove: after the click, the page has %s there, hasFocus=%s, pointers=%s\n",
 			pageElementAt(cssX, cssY), pageHasFocus(), pagePointerCounts())
 		return nil

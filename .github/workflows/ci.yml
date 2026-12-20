@@ -117,6 +117,15 @@ jobs:
           Push-Location $target
           & (Join-Path $target "onceover.exe") ui --dir takes --ui ui --smoke 2
           if ($LASTEXITCODE -ne 0) { throw "the installed app did not open a window" }
+          Start-Sleep -Seconds 2
+          $left = Get-Process onceover -ErrorAction SilentlyContinue
+          if ($left) {
+            foreach ($p in $left) {
+              Write-Host "after the smoke run, onceover is still running: pid $($p.Id), window 0x$('{0:x}' -f $p.MainWindowHandle)"
+            }
+          } else {
+            Write-Host "after the smoke run, no onceover process is left"
+          }
           Pop-Location
           & (Join-Path $target "uninstall.exe") --uninstall --silent
           Start-Sleep -Seconds 4
@@ -191,6 +200,18 @@ jobs:
         shell: pwsh
         run: |
           $target = Join-Path $env:LOCALAPPDATA "Programs\Onceover"
+          # A copy of the app left running from an earlier step owns windows on
+          # this desktop, and a click aimed at our point lands in its window
+          # instead. Say what is there, then clear it.
+          foreach ($name in @("onceover", "msedgewebview2")) {
+            $procs = Get-Process $name -ErrorAction SilentlyContinue
+            if (-not $procs) { Write-Host "no $name process before the window proof"; continue }
+            foreach ($p in $procs) {
+              Write-Host "before the window proof: $name pid $($p.Id), window 0x$('{0:x}' -f $p.MainWindowHandle), started $($p.StartTime)"
+            }
+            $procs | Stop-Process -Force -ErrorAction SilentlyContinue
+          }
+          Start-Sleep -Seconds 2
           .\Onceover-Setup.exe --silent
           if (-not (Test-Path (Join-Path $target "onceover.exe"))) { throw "app not installed" }
           Push-Location $target

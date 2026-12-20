@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -61,6 +62,11 @@ var (
 	procGetCursorPos       = user32.NewProc("GetCursorPos")
 	procSetWindowPos       = user32.NewProc("SetWindowPos")
 	procGetParent          = user32.NewProc("GetParent")
+	procEnumWindows        = user32.NewProc("EnumWindows")
+	procIsWindowVisible    = user32.NewProc("IsWindowVisible")
+	procOpenProcess        = kernel32.NewProc("OpenProcess")
+	procQueryFullImageName = kernel32.NewProc("QueryFullProcessImageNameW")
+	procCloseHandle        = kernel32.NewProc("CloseHandle")
 
 	procCoInitializeEx = ole32.NewProc("CoInitializeEx")
 	procCoUninitialize = ole32.NewProc("CoUninitialize")
@@ -1028,14 +1034,14 @@ func CursorPos() (int, int, bool) {
 
 // WindowUnder names the window the system would give a click at that point to.
 // If it is not ours, nothing about focusing our window will help.
-func WindowUnder(x, y int) (h uintptr, class, title string, pid uint32) {
+func WindowUnder(x, y int) (h uintptr, class, title string, pid uint32, image string) {
 	packed := uintptr(uint64(uint32(x)) | uint64(uint32(y))<<32)
 	h, _, _ = procWindowFromPoint.Call(packed)
 	if h == 0 {
-		return 0, "", "", 0
+		return 0, "", "", 0, ""
 	}
 	procGetWindowThreadPID.Call(h, uintptr(unsafe.Pointer(&pid)))
-	return h, classOf(h), titleOf(h), pid
+	return h, classOf(h), titleOf(h), pid, imageName(pid)
 }
 
 // OurWindows lists the frame and the children it owns, so a log line can say
@@ -1130,4 +1136,63 @@ func IsOurWindow(h uintptr) bool {
 		h, _, _ = procGetParent.Call(h)
 	}
 	return false
+}
+
+// imageName is the executable behind a window, so a log line can say whether a
+// window belongs to this app, to another copy of it, or to the browser engine.
+func imageName(pid uint32) string {
+	const queryLimited = 0x1000
+	h, _, _ := procOpenProcess.Call(queryLimited, 0, uintptr(pid))
+	if h == 0 {
+		return "?"
+	}
+	defer procCloseHandle.Call(h)
+	var buf [512]uint16
+	size := uint32(len(buf))
+	if r, _, _ := procQueryFullImageName.Call(h, 0, uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size))); r == 0 {
+		return "?"
+	}
+	full := string(utf16Slice(buf[:size]))
+	if i := strings.LastIndexAny(full, `\/`); i >= 0 {
+		full = full[i+1:]
+	}
+	return full
+}
+
+// TopWindows lists the visible top-level windows whose executable name contains
+// the filter, with their handles, processes, classes and rectangles. A stale
+// copy of the app sitting on screen is invisible from inside the app; this is
+// how it becomes a line in a log.
+func TopWindows(filter string) []string {
+	var out []string
+	cb := syscall.NewCallback(func(h uintptr, _ uintptr) uintptr {
+		vis, _, _ := procIsWindowVisible.Call(h)
+		if vis == 0 {
+			return 1
+		}
+		var pid uint32
+		procGetWindowThreadPID.Call(h, uintptr(unsafe.Pointer(&pid)))
+		img := imageName(pid)
+		if filter != "" && !strings.Contains(strings.ToLower(img), strings.ToLower(filter)) {
+			return 1
+		}
+		var wr struct{ Left, Top, Right, Bottom int32 }
+		procGetWindowRect.Call(h, uintptr(unsafe.Pointer(&wr)))
+		out = append(out, fmt.Sprintf("0x%x pid %d %s %s %q rect %d,%d %dx%d",
+			h, pid, img, classOf(h), titleOf(h),
+			int(wr.Left), int(wr.Top), int(wr.Right-wr.Left), int(wr.Bottom-wr.Top)))
+		return 1
+	})
+	procEnumWindows.Call(cb, 0)
+	return out
+}
+
+// MoveTo puts the window at a place on the screen, so a corner can be chosen
+// that nothing else covers.
+func MoveTo(x, y, w, h int) bool {
+	if hwnd == 0 {
+		return false
+	}
+	r, _, _ := procSetWindowPos.Call(hwnd, 0, uintptr(x), uintptr(y), uintptr(w), uintptr(h), 0x0004) // SWP_NOZORDER
+	return r != 0
 }
