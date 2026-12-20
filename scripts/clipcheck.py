@@ -158,19 +158,32 @@ def card_mean(clip, card, frame=None):
     return mean_luma(clip, vf)
 
 
-def source_box(click, size, w=400, h=240):
-    """A box around the point that was clicked, clamped to the frame.
+def source_box(click, size, rect=None, pad=24):
+    """The box the source measurement looks at, clamped to the frame.
 
-    The action's own consequence appears at the control that was used, so that
-    is where the picture has to change; a box is enough to catch a dialog
-    opening or a line of text arriving without reading the whole screen.
+    The action's own consequence appears at the control that was used, so the
+    take's own control rectangle is the box when it has one - a fixed box is
+    wide enough to include the next control along, which is how a step came
+    back with the frame its neighbour changed on. With no rectangle, a small
+    box around the point that was clicked.
     """
     fw, fh = size
-    x = int(click[0]) - w // 2
-    y = int(click[1]) - h // 2
+    if rect and len(rect) == 4 and rect[2] > 0 and rect[3] > 0:
+        x, y, w, h = int(rect[0]) - pad, int(rect[1]) - pad, int(rect[2]) + 2 * pad, int(rect[3]) + 2 * pad
+    else:
+        w, h = 160, 120
+        x, y = int(click[0]) - w // 2, int(click[1]) - h // 2
+    w, h = min(w, fw), min(h, fh)
     x = max(0, min(x, max(0, fw - w)))
     y = max(0, min(y, max(0, fh - h)))
-    return (min(w, fw), min(h, fh), x, y)
+    return (w, h, x, y)
+
+
+def boxes_overlap(a, b):
+    """Whether two (w, h, x, y) boxes share any pixels."""
+    aw, ah, ax, ay = a
+    bw, bh, bx, by = b
+    return ax < bx + bw and bx < ax + aw and ay < by + bh and by < ay + ah
 
 
 def frame_diffs(clip, card, size=32):
@@ -360,6 +373,34 @@ def selftest():
     bad += 0 if still is None else 1
     print("%s %-46s %s" % ("ok  " if still is None else "WRONG", "a still clip measures nothing", still))
 
+    # And the boxes have to be boxes. A crop that is ignored, or a difference
+    # taken over the whole frame and then reported against a box, gives every
+    # step the same answer - which is how two steps 600 ms apart came back with
+    # the same change frame on a real take. Two halves of a picture that change
+    # a second apart have to be measured a second apart.
+    if shutil.which("ffmpeg"):
+        d = tempfile.mkdtemp(prefix="clipcheck-box-")
+        try:
+            clip = os.path.join(d, "halves.mp4")
+            subprocess.run(["ffmpeg", "-y", "-v", "error",
+                            "-f", "lavfi", "-i", "color=c=black:s=640x360:r=24:d=3",
+                            "-vf", "drawbox=enable='gte(t,1)':x=0:y=0:w=300:h=360:color=white:t=fill,"
+                                   "drawbox=enable='gte(t,2)':x=340:y=0:w=300:h=360:color=white:t=fill",
+                            "-pix_fmt", "yuv420p", clip], check=True)
+            left = onset(frame_diffs(clip, (300, 300, 10, 30)), 1000, 24.0)
+            right = onset(frame_diffs(clip, (300, 300, 340, 30)), 2000, 24.0)
+            ok = (left is not None and right is not None
+                  and abs(left[0] - 1000) <= 2 * 1000.0 / 24
+                  and abs(right[0] - 2000) <= 2 * 1000.0 / 24)
+            bad += 0 if ok else 1
+            print("%s %-46s %s" % ("ok  " if ok else "WRONG", "each box sees only its own half",
+                                   "left %s, right %s" % (None if left is None else round(left[0]),
+                                                          None if right is None else round(right[0]))))
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+    else:
+        print("skip each box sees only its own half                 no ffmpeg")
+
     print("%d wrong" % bad)
     return 0 if bad == 0 else 1
 
@@ -471,25 +512,43 @@ def main(argv):
                     "%sx%s, %d frames, %.1fs" % (sinfo["width"], sinfo["height"], sinfo["frames"], sinfo["seconds"]))
                 limit = 2 * 1000.0 / (sfps or 25)
                 measured = 0
+                seen = []
                 for st in steps:
                     n = st.get("n", 0)
                     if n not in placed:
                         say("step %d was placed by the build" % n, False, "the build printed no line for it")
                         continue
                     click = st.get("click") or [0, 0]
-                    box = source_box(click, (sinfo["width"], sinfo["height"]))
+                    box = source_box(click, (sinfo["width"], sinfo["height"]), st.get("control"))
                     diffs = frame_diffs(a.source, box)
-                    got = onset(diffs, st.get("t", 0), sfps)
+                    got = onset(diffs, st.get("t", 0), sfps, span_ms=600)
                     if got is None:
                         continue
                     measured += 1
                     at, off = got
+                    seen.append((n, box, at))
                     say("step %d's moment sits on the action" % n,
                         abs(at - placed[n]) <= limit,
                         "the build put it at source %.0f ms, the picture changes at %.0f ms, off %+.0f ms (limit %.0f)"
                         % (placed[n], at, at - placed[n], limit))
                 say("at least one step's action changed the picture", measured > 0,
                     "%d of %d steps measured" % (measured, len(steps)))
+                # Two boxes that do not overlap cannot see the same local change.
+                # If they report the same frame, the crop is not being applied
+                # or the difference is being taken over the whole frame, and
+                # every number in this block is then a number about the whole
+                # picture wearing a box's name.
+                clash = None
+                for i in range(len(seen)):
+                    for j in range(i + 1, len(seen)):
+                        (bn, bb, bms), (cn, cb, cms) = seen[i], seen[j]
+                        if boxes_overlap(bb, cb):
+                            continue
+                        if abs(bms - cms) <= 1000.0 / (sfps or 25):
+                            clash = (bn, cn, bms)
+                say("no two disjoint boxes see the same change", clash is None,
+                    "boxes are local" if clash is None else
+                    "steps %d and %d both see the change at %.0f ms, so the box is not being applied" % clash)
 
     if not a.skip_surround:
         frames = sorted({0, info["frames"] // 2, max(info["frames"] - 1, 0)})
