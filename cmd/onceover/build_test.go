@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Bilalmesk/onceover/internal/guide"
 	"github.com/Bilalmesk/onceover/internal/model"
 )
 
@@ -127,5 +128,32 @@ func TestClipIsTheWindowAtItsOwnSize(t *testing.T) {
 		if gw%2 != 0 || gh%2 != 0 {
 			t.Fatalf("clipSize(%d,%d) = %dx%d, which is odd", c.w, c.h, gw, gh)
 		}
+	}
+}
+
+// The short loop comes from the step whose frame is held longest, stays inside
+// the clip, and asks for nothing when there is nothing to cut from.
+func TestPreviewWindowPicksAHeldStep(t *testing.T) {
+	steps := []guide.Step{{N: 1, Out: 500}, {N: 2, Out: 2000}, {N: 3, Out: 6000}}
+	from, length := previewWindow(steps, 8.0)
+	if from < 2.0 || from > 2.3 {
+		t.Fatalf("the loop starts at %.2fs, want just after the step at 2.0s: %v", from, steps)
+	}
+	if length < 1.9 || length > 2.3 {
+		t.Fatalf("the loop is %.2fs long, want about 2.2s", length)
+	}
+	if from+length > 8.0 {
+		t.Fatalf("the loop runs past the end of the clip: %.2f + %.2f", from, length)
+	}
+	// A step that runs into the end of the clip gets what is left, not a
+	// request ffmpeg has to pad.
+	if from, length := previewWindow(steps, 6.5); from+length > 6.5 || length < 0.8 {
+		t.Fatalf("the last step's loop is %.2f + %.2f of a 6.5s clip", from, length)
+	}
+	if _, length := previewWindow(nil, 10); length != 0 {
+		t.Fatal("a take with no steps asked for a loop")
+	}
+	if _, length := previewWindow(steps, 0); length != 0 {
+		t.Fatal("a clip with no length asked for a loop")
 	}
 }

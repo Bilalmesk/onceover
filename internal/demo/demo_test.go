@@ -31,8 +31,12 @@ func TestWalkthroughIsOneFile(t *testing.T) {
 	}
 	steps := []guide.Step{{N: 1, Title: "Click Save", Image: "step-01.png", Hot: [4]float64{10, 10, 40, 20}}}
 	out := filepath.Join(dir, "out", "demo.html")
-	if err := HTML(p, steps, guide.Options{Title: "Walkthrough"}, out); err != nil {
+	inside, err := HTML(p, steps, guide.Options{Title: "Walkthrough"}, out)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if !inside {
+		t.Fatal("a small clip was reported as travelling beside the page")
 	}
 	b, err := os.ReadFile(out)
 	if err != nil {
@@ -50,5 +54,49 @@ func TestWalkthroughIsOneFile(t *testing.T) {
 	}
 	if strings.Contains(page, "http://") || strings.Contains(page, "https://") {
 		t.Fatal("the walkthrough asks for something off the machine")
+	}
+}
+
+// Over the budget the clip stays outside the file, and that has to be visible
+// in the page: a sender who believes they are sending one file and is not has
+// found out too late, which is the failure the embedding was meant to fix.
+func TestWalkthroughSaysWhenTheVideoTravelsBesideIt(t *testing.T) {
+	old := embedBudget
+	embedBudget = 8 // bytes: the clip below is bigger than this on purpose
+	defer func() { embedBudget = old }()
+
+	dir := t.TempDir()
+	p := &project.Project{Dir: dir, Take: model.Take{Name: "t", Width: 800, Height: 600, Start: 1766250000000}}
+	if err := os.MkdirAll(filepath.Join(dir, "out", "guide"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "out", "guide", "step-01.png"), []byte("png"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "out", "clip.mp4"), []byte("this clip is far too big to embed"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	steps := []guide.Step{{N: 1, Title: "Click Save", Image: "step-01.png", Hot: [4]float64{10, 10, 40, 20}}}
+	out := filepath.Join(dir, "out", "demo.html")
+	inside, err := HTML(p, steps, guide.Options{Title: "Walkthrough"}, out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inside {
+		t.Fatal("an oversized clip was reported as being inside the page")
+	}
+	b, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(b)
+	if strings.Contains(page, "data:video/mp4;base64,") {
+		t.Fatal("an oversized clip was embedded anyway")
+	}
+	if !strings.Contains(page, "The video travels beside this page as clip.mp4") {
+		t.Fatal("the page does not tell the person the video travels beside it")
+	}
+	if !strings.Contains(page, `"clip.mp4"`) {
+		t.Fatal("the page has neither the clip inside nor a reference to it beside the page")
 	}
 }

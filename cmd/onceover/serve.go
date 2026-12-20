@@ -323,6 +323,10 @@ func outputSet(p *project.Project) map[string]bool {
 		"clip":  exists(p.Out("clip.mp4")),
 		"guide": exists(p.Out("guide.html")),
 		"demo":  exists(p.Out("demo.html")),
+		// The two exports a person shares rather than opens in the app: the
+		// Markdown they paste, and the short loop they put at the top of it.
+		"md":  exists(p.Out("guide.md")),
+		"gif": exists(p.Out("preview.gif")),
 	}
 }
 

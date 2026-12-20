@@ -53,7 +53,7 @@
   .meta{padding:16px 18px 18px}
   .meta h2{margin:0;font-size:16px;font-weight:640;letter-spacing:-.01em}
   .meta p{margin:4px 0 0;color:var(--muted);font-size:12.8px}
-  .outs{display:flex;gap:8px;margin-top:14px}
+  .outs{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
   .chip{display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 12px;border-radius:9px;
     background:var(--panel2);border:1px solid var(--line);font-size:12.8px;color:#c7d3e8;cursor:pointer}
   .chip svg{width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:1.8}
@@ -97,6 +97,8 @@
     padding:3px 8px;border-radius:6px}
   .stag.ok{background:rgba(52,211,153,.12);color:#6ee7b7}
   .stag.warn{background:rgba(245,158,11,.12);color:#fcd34d}
+  .mdview{margin:0;padding:22px 24px;color:#dbe4f2;font:13.2px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;
+    white-space:pre-wrap;word-break:break-word}
   .viewer{position:fixed;inset:0;z-index:40;background:rgba(8,11,18,.94);
     display:flex;flex-direction:column}
   .viewer[hidden]{display:none}
@@ -179,6 +181,8 @@
             <span class="chip"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg><span data-s="clip">Clip</span></span>
             <span class="chip"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M9 12h7M9 16h5"/></svg><span data-s="guide">Guide</span></span>
             <span class="chip"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H4z"/><path d="M9 19h6"/></svg><span data-s="walk">Walkthrough</span></span>
+            <span class="chip"><svg viewBox="0 0 24 24"><path d="M5 4h14v16H5z"/><path d="M8 9h8M8 13h8M8 17h4"/></svg><span data-s="md">Markdown</span></span>
+            <span class="chip"><svg viewBox="0 0 24 24"><path d="M4 5h16v14H4z"/><path d="M8 10v4M8 14l2-2 2 2 2-3 2 3"/></svg><span data-s="gif">GIF</span></span>
           </div>
         </div>
       </section>
@@ -227,6 +231,7 @@ const EN = {
   record:"Record", stopHint:"Ctrl+Alt+S stops a recording", ready:"Ready", takeTitle:"How to create an invoice in Ledgerly",
   takeMeta:"7 steps · 15.9 s clip · recorded 19 December 2026",
   clip:"Clip", guide:"Guide", walk:"Walkthrough", stepsHead:"Steps",
+  md:"Markdown", gif:"GIF",
   s1:'Click "New invoice"', s2:'Type "Acme Studios"', s2d:"Customer field",
   s3:"Type the private value", s3d:"Hidden automatically",
   s4:'Type "Design retainer, December"', s4d:"Description field",
@@ -253,6 +258,7 @@ const AR = {
   record:"تسجيل", stopHint:"Ctrl+Alt+S لإيقاف التسجيل", ready:"جاهز", takeTitle:"كيف تُنشئ فاتورة في Ledgerly",
   takeMeta:"7 خطوات · مقطع 15.9 ثانية · سُجّل في 19 ديسمبر 2026",
   clip:"المقطع", guide:"الدليل", walk:"الجولة التفاعلية", stepsHead:"الخطوات",
+  md:"Markdown", gif:"GIF",
   s1:'اضغط على «فاتورة جديدة»', s2:'اكتب «Acme Studios»', s2d:"حقل العميل",
   s3:"اكتب القيمة الخاصة", s3d:"تُضبَّب تلقائياً",
   s4:'اكتب «Design retainer, December»', s4d:"حقل الوصف",

@@ -451,6 +451,13 @@ jobs:
           python scripts/stillness.py (Join-Path $out "clip.mp4") --min 70
           if ($LASTEXITCODE -ne 0) { throw "the clip is not mostly still (stillness.py exited $LASTEXITCODE)" }
 
+          # The short loop is cut from that clip, so it is the same measure on
+          # the thing a person actually puts at the top of a README.
+          $gif = Join-Path $out "preview.gif"
+          if (-not (Test-Path $gif)) { throw "the build wrote no preview.gif" }
+          python scripts/stillness.py $gif --min 70
+          if ($LASTEXITCODE -ne 0) { throw "the short loop is not mostly still (stillness.py exited $LASTEXITCODE)" }
+
           # The guide carries when the take happened, not when the build ran. A
           # date a unit or a timezone out fails here rather than in a picture.
           $guide = Get-Content (Join-Path $out "guide.html") -Raw
