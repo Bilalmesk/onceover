@@ -58,9 +58,32 @@ function Ask([int]$x, [int]$y, [string]$tag) {
 }
 
 function Record([int]$x, [int]$y, [string]$text, [string]$tag, [string]$moveTo = "") {
-  $probeArgs = @("probe", "--click", "$x,$y", "--type", $text, "--wait", "1.5")
+  $takeDir = Join-Path $PWD "prove-private-take-$tag"
+  if (Test-Path $takeDir) { Remove-Item -Recurse -Force $takeDir }
+  $probeArgs = @("probe", "--click", "$x,$y", "--type", $text, "--wait", "1.5", "--take", $takeDir)
   if ($moveTo -ne "") { $probeArgs += @("--move", $moveTo) }
-  return RunProbe $probeArgs $tag
+  $r = RunProbe $probeArgs $tag
+  $r | Add-Member -NotePropertyName TakeDir -NotePropertyValue $takeDir
+  return $r
+}
+
+# AssertTakeFileKeepsNothing reads the take file the recorder wrote and fails if
+# the text is in it. The event line is the recorder's own account of what it
+# did; the file is what a person would send to someone.
+function AssertTakeFileKeepsNothing([string]$dir, [string]$secret, [string]$tag) {
+  $file = Join-Path $dir "events.jsonl"
+  if (-not (Test-Path $file)) { throw "no take file was written for ${tag}: $file" }
+  $raw = Get-Content $file -Raw
+  Write-Host "--- take file ($tag) ---"
+  Write-Host $raw
+  if ($raw -match [regex]::Escape($secret)) {
+    throw "the text '$secret' is in the take file for ${tag}: $file"
+  }
+  $typeLine = ($raw -split "`n" | Where-Object { $_ -match '"type":\s*"type"' } | Select-Object -First 1)
+  if (-not $typeLine) { throw "the take file for ${tag} has no typing run: $raw" }
+  if ($typeLine -notmatch '"sensitive":\s*true') {
+    throw "the take file's typing run for ${tag} is not marked private: $typeLine"
+  }
 }
 
 function IsProtected([pscustomobject]$a) {
@@ -159,6 +182,12 @@ if ($recButton.Typed -notmatch 'because="no-control"') {
 if ($recButton.Typed -notmatch '^type "":') {
   throw "a run typed where there is no field kept its text: $($recButton.Typed)"
 }
+
+# The file, not the line: the text of a withheld run must not reach
+# events.jsonl, which is the thing that gets copied, sent and archived.
+AssertTakeFileKeepsNothing $recSecret.TakeDir "hunter2" "record-secret"
+AssertTakeFileKeepsNothing $recButton.TakeDir "hunter2" "record-button"
+AssertTakeFileKeepsNothing $recChrome.TakeDir "hunter2" "record-chromium"
 $winFormsBy = if ($askSecret.Msaa -match 'protected=true') { "MSAA" } else { "UI Automation" }
 Write-Host "a Win32 password box is seen as private by $winFormsBy"
 

@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -30,6 +31,7 @@ func cmdProbe(args []string) {
 	click := fs.String("click", "", "click at x,y through the real input path")
 	text := fs.String("type", "", "type this after the click")
 	move := fs.String("move", "", "move the pointer to x,y after the click, without clicking again")
+	take := fs.String("take", "", "write the recorded events into this directory as events.jsonl")
 	wait := fs.Float64("wait", 1.5, "seconds to let the tree answer")
 	_ = fs.Parse(args)
 
@@ -99,6 +101,19 @@ func cmdProbe(args []string) {
 	// tree's answer to come back.
 	time.Sleep(time.Duration(*wait * float64(time.Second)))
 	ev := rec.Stop()
+
+	// The take file, written the way the recorder writes it. A proof that the
+	// text of a withheld run does not reach the file has to read the file: the
+	// span tests prove the pieces, this proves the product.
+	if *take != "" {
+		if err := os.MkdirAll(*take, 0o755); err != nil {
+			fatal("probe: " + err.Error())
+		}
+		if err := model.SaveEvents(filepath.Join(*take, "events.jsonl"), ev); err != nil {
+			fatal("probe: " + err.Error())
+		}
+		fmt.Printf("take: %s\n", filepath.Join(*take, "events.jsonl"))
+	}
 
 	clicks, types := 0, 0
 	for _, e := range ev {
