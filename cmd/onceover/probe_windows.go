@@ -29,6 +29,7 @@ func cmdProbe(args []string) {
 	ask := fs.String("ask", "", "print what the accessibility tree says at x,y")
 	click := fs.String("click", "", "click at x,y through the real input path")
 	text := fs.String("type", "", "type this after the click")
+	move := fs.String("move", "", "move the pointer to x,y after the click, without clicking again")
 	wait := fs.Float64("wait", 1.5, "seconds to let the tree answer")
 	_ = fs.Parse(args)
 
@@ -38,6 +39,13 @@ func cmdProbe(args []string) {
 			fatal("probe: " + err.Error())
 		}
 		c := window.Inspect(x, y)
+		// The space both answers are in, printed with them: a rectangle is only
+		// meaningful next to the DPI the process thinks it is drawing at.
+		if a, dpi, err := window.DPIAt(x, y); err == nil {
+			fmt.Printf("ask %d,%d: dpi process=%s monitor=%d\n", x, y, a, dpi)
+		} else {
+			fmt.Printf("ask %d,%d: dpi unknown: %v\n", x, y, err)
+		}
 		// Both interfaces, on their own lines, in a shape a script can match:
 		// which one answered and what it said are the whole point of asking.
 		fmt.Printf("ask %d,%d: msaa name=%q role=%d state=0x%08x protected=%t ok=%t\n",
@@ -62,6 +70,14 @@ func cmdProbe(args []string) {
 	time.Sleep(300 * time.Millisecond)
 	events.SyntheticClick(x, y)
 	time.Sleep(300 * time.Millisecond)
+	if *move != "" {
+		mx, my, err := parsePoint(*move)
+		if err != nil {
+			fatal("probe: " + err.Error())
+		}
+		events.MovePointer(mx, my)
+		time.Sleep(150 * time.Millisecond)
+	}
 	for _, r := range *text {
 		if vk, ok := keyFor(r); ok {
 			events.SyntheticType(vk)

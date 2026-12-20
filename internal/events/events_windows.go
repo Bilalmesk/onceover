@@ -138,16 +138,25 @@ type Recorder struct {
 // asked on another thread and the answer is written back onto the event, by
 // the event's own ID.
 type nameQuery struct {
-	id    int64
-	x, y  int
-	field bool // the event is a run of typing, which may not be written yet
+	id   int64
+	x, y int
+	// field is a run of typing, which may not have been written yet, and focus
+	// asks about the control with the keyboard focus rather than the one under
+	// the pointer: text goes into the focused control, and the pointer can be
+	// anywhere by the time the last character is typed.
+	field bool
+	focus bool
 }
 
-// treeAnswer is what the accessibility tree said about the control at a point.
+// treeAnswer is what the accessibility interfaces said about the control at a
+// point.
 type treeAnswer struct {
 	name string
 	rect [4]int
-	ok   bool
+	// sens is the control holding text the operating system marks private:
+	// a password box. It is the one fact in a take that must be acted on
+	// rather than written down.
+	sens bool
 }
 
 var (
@@ -416,7 +425,7 @@ func keyProc(nCode int32, wParam uintptr, lParam uintptr) uintptr {
 				r.typeAt = now
 				r.mu.Unlock()
 				if askID != 0 {
-					r.askName(askID, askX, askY, true)
+					r.askField(askID, askX, askY)
 				}
 			} else if isModifier(kb.VkCode) {
 				// A modifier on its own is not a step in a task.
@@ -631,6 +640,15 @@ func ClickScreen(x, y int) {
 	time.Sleep(30 * time.Millisecond)
 }
 
+// MovePointer puts the pointer somewhere without clicking. It exists so a proof
+// can move the pointer away from a field after clicking into it, and show that
+// the field was named by the keyboard focus rather than by where the pointer
+// happened to be.
+func MovePointer(x, y int) {
+	procSetCursorPos.Call(uintptr(x), uintptr(y))
+	time.Sleep(30 * time.Millisecond)
+}
+
 // SyntheticType sends a printable character through the real input path, using
 // SendInput, which is what a person's keyboard actually produces. keybd_event
 // stays as a fallback because it is the one API that has never been removed.
@@ -691,12 +709,22 @@ func Describe(ev []model.Event) string {
 // hook is on a thread with a deadline, and a slow answer is worth less than a
 // hook that keeps working.
 func (r *Recorder) askName(id int64, x, y int, field bool) {
-	if r.names == nil || id == 0 {
+	r.enqueue(nameQuery{id: id, x: x, y: y, field: field})
+}
+
+// askField asks about the control the text is going into: the focused one when
+// the tree can name it, and the one under the pointer when it cannot.
+func (r *Recorder) askField(id int64, x, y int) {
+	r.enqueue(nameQuery{id: id, x: x, y: y, field: true, focus: true})
+}
+
+func (r *Recorder) enqueue(q nameQuery) {
+	if r.names == nil || q.id == 0 {
 		return
 	}
 	atomic.AddInt64(&r.outstanding, 1)
 	select {
-	case r.names <- nameQuery{id: id, x: x, y: y, field: field}:
+	case r.names <- q:
 	default:
 		// The queue is full: an answer nobody is waiting for is worth less than
 		// a queue that never blocks the hook.
@@ -734,7 +762,21 @@ func (r *Recorder) answer(q nameQuery) {
 	// not part of the task. It is marked here, where the window under the point
 	// is the real one, and dropped when the take is cut.
 	ours := window.IsOurWindowAt(q.x, q.y)
-	name, rect, ok := window.ControlAt(q.x, q.y)
+	// A run of typing is asked about the focused control first, because that is
+	// where the text went; the pointer is only the fallback. Then both trees
+	// are asked about the point: the older one names classic Win32 controls,
+	// the newer one names what WinUI, WPF and Chromium report, and only one of
+	// them may know that a field holds a password.
+	var ans treeAnswer
+	if q.focus {
+		if c, ok := window.Focused(); ok {
+			ans = treeAnswer{name: c.Name, rect: c.Rect, sens: c.Password}
+		}
+	}
+	if ans.name == "" && ans.rect == [4]int{} && !ans.sens {
+		c := window.Inspect(q.x, q.y)
+		ans = treeAnswer{name: c.Name, rect: c.Rect, sens: c.Password}
+	}
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -744,14 +786,14 @@ func (r *Recorder) answer(q nameQuery) {
 		}
 		if ours {
 			r.ev[i].Drop = true
-		} else if ok {
-			r.applyTreeAnswer(&r.ev[i], treeAnswer{name: name, rect: rect, ok: ok})
+		} else {
+			r.applyTreeAnswer(&r.ev[i], ans)
 		}
 		return
 	}
 	if q.field {
 		// The run of typing has not been written yet: the answer waits for it.
-		r.answers[q.id] = treeAnswer{name: name, rect: rect, ok: ok}
+		r.answers[q.id] = ans
 	}
 }
 
@@ -759,18 +801,27 @@ func (r *Recorder) answer(q nameQuery) {
 // the capture's own space, and a typed run gets the control as its field: that
 // rectangle is where the text went, which is what the guide names and what the
 // redactor hides.
+// applyTreeAnswer writes what the trees said onto an event. Rect is moved into
+// the capture's own space, and a typed run gets the control as its field: that
+// rectangle is where the text went, which is what the guide names and what the
+// redactor hides.
+//
+// A field the operating system marks private is marked on the event and its
+// text is dropped here, at the moment the answer arrives. Blurring the pixels
+// is the renderer's job; not keeping the password in the take file is this
+// one's, and a take file is a thing people copy around.
 func (r *Recorder) applyTreeAnswer(e *model.Event, a treeAnswer) {
-	if !a.ok {
-		return
-	}
 	if a.name != "" {
 		e.Name = a.name
 	}
-	if a.rect == [4]int{} {
-		return
+	if a.rect != [4]int{} {
+		e.Rect = []int{a.rect[0] - r.originX, a.rect[1] - r.originY, a.rect[2], a.rect[3]}
+		if e.Type == "type" {
+			e.Field = e.Rect
+		}
 	}
-	e.Rect = []int{a.rect[0] - r.originX, a.rect[1] - r.originY, a.rect[2], a.rect[3]}
-	if e.Type == "type" {
-		e.Field = e.Rect
+	if a.sens && e.Type == "type" {
+		e.Sens = true
+		e.Text = ""
 	}
 }

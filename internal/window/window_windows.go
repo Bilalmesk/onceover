@@ -1509,33 +1509,6 @@ func InitCOMForAccessibility() {
 	procCoInitializeEx.Call(0, 2) // COINIT_APARTMENTTHREADED
 }
 
-// ControlAt asks the accessibility tree what control sits at a screen point and
-// where it says it is. This is the name a person reads on the button, reported
-// by the application itself - no pixels, no optical reader, nothing to install.
-func ControlAt(x, y int) (name string, rect [4]int, ok bool) {
-	packed := uintptr(uint64(uint32(x)) | uint64(uint32(y))<<32)
-	var acc unsafe.Pointer
-	child := msaaVariant{VT: 3} // VT_I4, CHILDID_SELF
-	if r, _, _ := procAccessibleFromPoint.Call(packed, uintptr(unsafe.Pointer(&acc)), uintptr(unsafe.Pointer(&child))); int32(r) < 0 || acc == nil {
-		return "", rect, false
-	}
-	a := &comPtr{p: acc}
-	defer a.release()
-
-	var bstr uintptr
-	if r := a.call(accName, uintptr(unsafe.Pointer(&child)), uintptr(unsafe.Pointer(&bstr))); int32(r) >= 0 && bstr != 0 {
-		// A menu item's name arrives with its shortcut column after a tab:
-		// "Search with Bing...	Ctrl+E". The label is the name; the shortcut is
-		// a separate column of the menu and not part of what was clicked. Taken
-		// off here, where the name is read, so every surface gets the clean one.
-		name = MenuLabel(strings.TrimSpace(utf16String((*uint16)(unsafe.Pointer(bstr)))))
-		procSysFreeString.Call(bstr)
-	}
-
-	var l, t, w, h int32
-	if r := a.call(accLocation, uintptr(unsafe.Pointer(&l)), uintptr(unsafe.Pointer(&t)),
-		uintptr(unsafe.Pointer(&w)), uintptr(unsafe.Pointer(&h)), uintptr(unsafe.Pointer(&child))); int32(r) >= 0 && w > 0 && h > 0 {
-		rect = [4]int{int(l), int(t), int(w), int(h)}
-	}
-	return name, rect, name != "" || rect != [4]int{}
-}
+// ControlAt is the older tree's answer for a point: the name the control gives
+// itself and where it says it is. It lives in access_windows.go with the newer
+// tree's answer, and the recorder asks for both at once.

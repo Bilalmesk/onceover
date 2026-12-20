@@ -51,9 +51,20 @@ function AssertTypedFieldNamed([string]$out, [string]$rect, [string]$name) {
   if ($typeLine -notmatch "name=`"$([regex]::Escape($name))`"") {
     throw "the typed field was not named by the control, wanted '$name': $typeLine"
   }
-  if ($typeLine -notmatch "field=$([regex]::Escape($rect))") {
-    throw "the typed field's rectangle is not the control's rectangle ($rect): $typeLine"
+  # The rectangle is compared with a few pixels of tolerance: a provider may
+  # report the client area inside the border rather than the whole control, and
+  # a pixel of disagreement is not the defect this check is for. A rectangle in
+  # the wrong place is tens of pixels out, which this still catches.
+  $m = [regex]::Match($typeLine, 'field=(-?\d+),(-?\d+),(\d+),(\d+)')
+  if (-not $m.Success) { throw "the typed run carries no field rectangle: $typeLine" }
+  $got = @([int]$m.Groups[1].Value, [int]$m.Groups[2].Value, [int]$m.Groups[3].Value, [int]$m.Groups[4].Value)
+  $want = $rect -split ',' | ForEach-Object { [int]$_ }
+  for ($i = 0; $i -lt 4; $i++) {
+    if ([math]::Abs($got[$i] - $want[$i]) -gt 4) {
+      throw "the typed field's rectangle is $($got -join ',') but the control is at $rect: $typeLine"
+    }
   }
+  Write-Host "the field rectangle $($got -join ',') matches the control at $rect, within 4 px"
   if ($typeLine -match 'sensitive=true') {
     throw "a plain text box was recorded as private: $typeLine"
   }
@@ -77,8 +88,14 @@ $box.Size = New-Object System.Drawing.Size(340, 26)
 # nothing here is read from pixels.
 $box.AccessibleName = "Customer name"
 
+$button = New-Object System.Windows.Forms.Button
+$button.Location = New-Object System.Drawing.Point(28, 104)
+$button.Size = New-Object System.Drawing.Size(180, 32)
+$button.Text = "Save & export"
+
 $form.Controls.Add($label)
 $form.Controls.Add($box)
+$form.Controls.Add($button)
 
 $form.Show()
 $form.Activate()
@@ -103,12 +120,14 @@ if ($clickLine -notmatch 'name="Customer name"') {
   throw "the click on the field was not named by the control: $clickLine"
 }
 
-# 2. The same assertion, against a point that is not the field: the window's
-# title bar. If this passes, the check above proves nothing.
-$formRect = $form.Bounds
-$nx = $formRect.X + [int]($formRect.Width / 2)
-$ny = $formRect.Y + 10
-$bad = ProbeRun $nx $ny "title bar"
+# 2. The same assertion, against a control that is not the field. The field is
+# found by the keyboard focus, not by the pointer, so the negative case has to
+# move the focus: this clicks the button and types into it. If the assertion
+# passes there, it is not checking anything.
+$bOrigin = $button.PointToScreen([System.Drawing.Point]::Empty)
+$bx = $bOrigin.X + [int]($button.Width / 2)
+$by = $bOrigin.Y + [int]($button.Height / 2)
+$bad = ProbeRun $bx $by "button"
 $wentRed = $false
 try {
   AssertTypedFieldNamed $bad $rect "Customer name"

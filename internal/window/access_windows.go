@@ -46,6 +46,7 @@ const (
 	stateSystemProtected = 0x20000000
 
 	uiaElementFromPoint        = 7
+	uiaGetFocusedElement       = 8
 	uiaGetCurrentPropertyValue = 10
 
 	uiaBoundingRectangleProperty = 30001
@@ -146,6 +147,25 @@ type Control struct {
 	UIAPassword bool
 }
 
+// Focused asks the newer tree about the control that has the keyboard focus,
+// which is where text goes. ok is false when nothing answered, so a caller can
+// fall back to the point under the pointer rather than trust a blank answer.
+func Focused() (Control, bool) {
+	u := inspectUIAFocused()
+	if !u.seen || (u.name == "" && u.rect == [4]int{}) {
+		return Control{}, false
+	}
+	return Control{
+		Name:        u.name,
+		Rect:        u.rect,
+		Password:    u.password,
+		UIAName:     u.name,
+		UIAType:     u.ctype,
+		UIASeen:     true,
+		UIAPassword: u.password,
+	}, true
+}
+
 // Inspect asks both interfaces about the control at a screen point. Each runs
 // on its own thread: MSAA wants an apartment-threaded one, UI Automation a
 // multi-threaded one, and one thread cannot be both.
@@ -227,7 +247,20 @@ func inspectMSAA(x, y int) msaaControl {
 // it runs on its own locked thread in the multi-threaded apartment: an
 // apartment-threaded caller that is not pumping messages can deadlock waiting
 // for an answer it is itself blocking.
-func inspectUIA(x, y int) uiaControl {
+func inspectUIA(x, y int) uiaControl { return uiaLookup(x, y, false) }
+
+// inspectUIAFocused asks the same question about the control that has the
+// keyboard focus, which is the control text goes into. It is the honest target
+// for typing: a person can tab into a field, or move the pointer away while
+// they type, and the point under the cursor is then somewhere else entirely.
+func inspectUIAFocused() uiaControl { return uiaLookup(0, 0, true) }
+
+// uiaLookup is one UI Automation question: the element at a point, or the
+// element with the focus. Every call crosses into another process, so it runs
+// on its own locked thread in the multi-threaded apartment: an
+// apartment-threaded caller that is not pumping messages can deadlock waiting
+// for an answer it is itself blocking.
+func uiaLookup(x, y int, focused bool) uiaControl {
 	var out uiaControl
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -249,9 +282,19 @@ func inspectUIA(x, y int) uiaControl {
 	defer u.release()
 
 	var el unsafe.Pointer
-	pt := uintptr(uint64(uint32(x)) | uint64(uint32(y))<<32)
-	if r := u.call(uiaElementFromPoint, pt, uintptr(unsafe.Pointer(&el))); r < 0 || el == nil {
-		out.err = fmt.Errorf("ElementFromPoint: 0x%08x", uint32(r))
+	var r int32
+	if focused {
+		r = u.call(uiaGetFocusedElement, uintptr(unsafe.Pointer(&el)))
+	} else {
+		pt := uintptr(uint64(uint32(x)) | uint64(uint32(y))<<32)
+		r = u.call(uiaElementFromPoint, pt, uintptr(unsafe.Pointer(&el)))
+	}
+	if r < 0 || el == nil {
+		if focused {
+			out.err = fmt.Errorf("GetFocusedElement: 0x%08x", uint32(r))
+		} else {
+			out.err = fmt.Errorf("ElementFromPoint: 0x%08x", uint32(r))
+		}
 		return out
 	}
 	e := &comPtr{p: el}

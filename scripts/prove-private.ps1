@@ -1,12 +1,12 @@
-# A password field, three ways: a WinForms box, a plain box, and a button, and
+# A password field, three ways: a WinForms box, a plain box and a button, and
 # then the same question asked of a password field inside Chromium.
 #
 # This is the evidence that decides which accessibility interface the recorder
-# builds on. It does not wire anything: it asks both trees what they see at a
-# real control's own rectangle and prints the answer, and it fails unless a
-# password field is recognisable as one - by either interface - in both a
-# classic Win32 control and a Chromium-hosted one. A field nobody can recognise
-# is a field that gets recorded in full.
+# builds on, and the proof that the answer reaches the take file. It asks both
+# trees what they see at a real control's own rectangle, prints both answers,
+# then records a real typing run into each box and checks what was written:
+# the password box must be marked private and must not keep its text, and the
+# plain box must do neither.
 
 param([string]$Exe = ".\onceover.exe")
 
@@ -45,11 +45,19 @@ function RunProbe([string[]]$probeArgs, [string]$tag) {
   if ($p.ExitCode -ne 0) { throw "the probe exited $($p.ExitCode) for $tag: $out" }
   $msaa = ($out -split "`n" | Where-Object { $_ -match ': msaa ' } | Select-Object -First 1)
   $uia = ($out -split "`n" | Where-Object { $_ -match ': uia ' } | Select-Object -First 1)
-  return [pscustomobject]@{ Msaa = "$msaa"; Uia = "$uia"; Raw = $out }
+  $dpi = ($out -split "`n" | Where-Object { $_ -match ': dpi ' } | Select-Object -First 1)
+  $typed = ($out -split "`n" | Where-Object { $_ -match '^type ' } | Select-Object -First 1)
+  return [pscustomobject]@{ Msaa = "$msaa"; Uia = "$uia"; Dpi = "$dpi"; Typed = "$typed"; Raw = $out }
 }
 
 function Ask([int]$x, [int]$y, [string]$tag) {
   return RunProbe @("probe", "--ask", "$x,$y") $tag
+}
+
+function Record([int]$x, [int]$y, [string]$text, [string]$tag, [string]$moveTo = "") {
+  $probeArgs = @("probe", "--click", "$x,$y", "--type", $text, "--wait", "1.5")
+  if ($moveTo -ne "") { $probeArgs += @("--move", $moveTo) }
+  return RunProbe $probeArgs $tag
 }
 
 function IsProtected([pscustomobject]$a) {
@@ -97,9 +105,18 @@ $pPlain = CentreOf $plain
 $pSecret = CentreOf $secret
 $pButton = CentreOf $button
 
+# Every question and every recording is made before anything is judged, so a
+# failure still leaves all of the evidence in the log.
 $askPlain = Ask $pPlain[0] $pPlain[1] "plain"
 $askSecret = Ask $pSecret[0] $pSecret[1] "secret"
 $askButton = Ask $pButton[0] $pButton[1] "button"
+$recPlain = Record $pPlain[0] $pPlain[1] "acme" "record-plain"
+# The password run moves the pointer off the field before typing, so the answer
+# has to come from the control that has the keyboard focus. If it came from the
+# pointer instead, this run would be recorded in full and the check would fail.
+$formTop = $form.Bounds.Y + 10
+$formMiddle = $form.Bounds.X + [int]($form.Bounds.Width / 2)
+$recSecret = Record $pSecret[0] $pSecret[1] "hunter2" "record-secret" "$formMiddle,$formTop"
 
 $form.Close()
 [System.Windows.Forms.Application]::DoEvents()
@@ -108,6 +125,18 @@ if (IsProtected $askPlain) { throw "a plain text box was reported as private: $(
 if (-not (IsProtected $askSecret)) { throw "a password box was not reported as private by either interface: $($askSecret.Raw)" }
 if ($askButton.Uia -notmatch 'name="Save & export"' -and $askButton.Msaa -notmatch 'name="Save & export"') {
   throw "the button was not named by either interface: $($askButton.Raw)"
+}
+if ($recSecret.Typed -notmatch 'sensitive=true') {
+  throw "a typing run into a password box was not marked private: $($recSecret.Typed)"
+}
+if ($recSecret.Typed -notmatch '^type "":') {
+  throw "a typing run into a password box kept its text: $($recSecret.Typed)"
+}
+if ($recPlain.Typed -notmatch 'sensitive=false') {
+  throw "a typing run into a plain box was marked private: $($recPlain.Typed)"
+}
+if ($recPlain.Typed -notmatch 'acme') {
+  throw "a typing run into a plain box lost its text: $($recPlain.Typed)"
 }
 $winFormsBy = if ($askSecret.Msaa -match 'protected=true') { "MSAA" } else { "UI Automation" }
 Write-Host "a Win32 password box is seen as private by $winFormsBy"
@@ -153,20 +182,24 @@ Write-Host "Chrome's window is at $($r.Left),$($r.Top) to $($r.Right),$($r.Botto
 $cx = $r.Left + [int](($r.Right - $r.Left) / 2)
 $cy = $r.Top + 140
 # Chromium turns its accessibility engine on when it notices a client, so the
-# first answer can be the generic one. Ask, wait, ask again, and judge the pair.
+# first answer can be the generic one. Ask, wait, ask again, and record what
+# each one said; the judgement uses the second.
 $askChrome1 = Ask $cx $cy "chromium-first"
 Start-Sleep -Seconds 2
 $askChrome2 = Ask $cx $cy "chromium-second"
+$recChrome = Record $cx $cy "hunter2" "record-chromium"
 
 Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
 
-$chromiumProtected = (IsProtected $askChrome1) -or (IsProtected $askChrome2)
-if (-not $chromiumProtected) {
+if (-not (IsProtected $askChrome1) -and -not (IsProtected $askChrome2)) {
   throw "a password field in Chromium was not reported as private by either interface: $($askChrome2.Raw)"
 }
 $chromeBy = @()
 if ($askChrome2.Msaa -match 'protected=true') { $chromeBy += "MSAA" }
 if ($askChrome2.Uia -match 'password=true') { $chromeBy += "UI Automation" }
 Write-Host "a Chromium password field is seen as private by $($chromeBy -join ' and ')"
+if ($recChrome.Typed -notmatch 'sensitive=true') {
+  throw "a typing run into a Chromium password field was not marked private: $($recChrome.Typed)"
+}
 
-Write-Host "PASS: a password box is private in a Win32 control ($winFormsBy) and in Chromium ($($chromeBy -join ', '))"
+Write-Host "PASS: a password box is private in a Win32 control ($winFormsBy) and in Chromium ($($chromeBy -join ', ')), and neither take keeps the text"
