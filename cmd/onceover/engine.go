@@ -272,6 +272,8 @@ func (e *engine) routes(mux *http.ServeMux) {
 			"clip":  fileExists(filepath.Join(dir, "clip.mp4")),
 			"guide": fileExists(filepath.Join(dir, "guide.html")),
 			"demo":  fileExists(filepath.Join(dir, "demo.html")),
+			"md":    fileExists(filepath.Join(dir, "guide.md")),
+			"gif":   fileExists(filepath.Join(dir, "preview.gif")),
 		})
 	})
 }

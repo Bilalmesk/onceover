@@ -133,3 +133,22 @@ func TestAtFindsTheShotCoveringTheMoment(t *testing.T) {
 		t.Fatal("a moment past the last shot found one")
 	}
 }
+
+// The clip may not open on a window that is not the take's, whatever the
+// arithmetic says: a shot that would start before the window came to the front
+// starts at the front instead.
+func TestTheWindowBoundClampsTheFirstShot(t *testing.T) {
+	acts := []Action{{N: 1, From: 2200, To: 2400, Rect: [4]int{100, 100, 200, 40}}}
+	shots := Build(acts, 1600, 900, Options{WindowFrom: 2000})
+	if len(shots) == 0 {
+		t.Fatal("no shots")
+	}
+	if shots[0].From != 2000 {
+		t.Fatalf("the first shot starts at %d ms, want the window's 2000", shots[0].From)
+	}
+	// And with no evidence the arithmetic is unchanged.
+	shots = Build(acts, 1600, 900, Options{})
+	if shots[0].From != 2200-480 {
+		t.Fatalf("without a window bound the shot starts at %d ms, want 1720", shots[0].From)
+	}
+}

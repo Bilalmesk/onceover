@@ -9,7 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Bilalmesk/onceover/internal/guide"
 	"github.com/Bilalmesk/onceover/internal/model"
+	"github.com/Bilalmesk/onceover/internal/stepcut"
 )
 
 // A build starts only over a take whose events are on disk and not empty. The
@@ -78,6 +80,22 @@ func TestGuideCarriesTheTakesOwnDate(t *testing.T) {
 	if strings.Contains(string(html), "1970") {
 		t.Fatalf("the guide printed a zero date: %s", dateIn(string(html)))
 	}
+	// The Markdown is written by the same build, from the same steps, and it is
+	// the copy a person pastes somewhere else - so it carries the date too, and
+	// it names the pictures it links.
+	md, err := os.ReadFile(filepath.Join(dir, "out", "guide.md"))
+	if err != nil {
+		t.Fatalf("the build wrote no guide.md: %v", err)
+	}
+	text := string(md)
+	for _, want := range []string{"5 March 2024", "guide/step-01.png", "**"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("the markdown is missing %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "1970") {
+		t.Fatalf("the markdown printed a zero date:\n%s", text)
+	}
 }
 
 // dateIn pulls the meta line out of a guide so a failure shows what it said.
@@ -111,5 +129,69 @@ func TestClipIsTheWindowAtItsOwnSize(t *testing.T) {
 		if gw%2 != 0 || gh%2 != 0 {
 			t.Fatalf("clipSize(%d,%d) = %dx%d, which is odd", c.w, c.h, gw, gh)
 		}
+	}
+}
+
+// The short loop comes from the step whose frame is held longest, stays inside
+// the clip, and asks for nothing when there is nothing to cut from.
+func TestPreviewWindowPicksAHeldStep(t *testing.T) {
+	steps := []guide.Step{{N: 1, Out: 500}, {N: 2, Out: 2000}, {N: 3, Out: 6000}}
+	from, length := previewWindow(steps, 8.0)
+	if from < 2.0 || from > 2.3 {
+		t.Fatalf("the loop starts at %.2fs, want just after the step at 2.0s: %v", from, steps)
+	}
+	if length < 1.9 || length > 2.3 {
+		t.Fatalf("the loop is %.2fs long, want about 2.2s", length)
+	}
+	if from+length > 8.0 {
+		t.Fatalf("the loop runs past the end of the clip: %.2f + %.2f", from, length)
+	}
+	// A step that runs into the end of the clip gets what is left, not a
+	// request ffmpeg has to pad.
+	if from, length := previewWindow(steps, 6.5); from+length > 6.5 || length < 0.8 {
+		t.Fatalf("the last step's loop is %.2f + %.2f of a 6.5s clip", from, length)
+	}
+	if _, length := previewWindow(nil, 10); length != 0 {
+		t.Fatal("a take with no steps asked for a loop")
+	}
+	if _, length := previewWindow(steps, 0); length != 0 {
+		t.Fatal("a clip with no length asked for a loop")
+	}
+}
+
+// A video whose clock is behind the event clock must still produce shots that
+// land on the action. This is the case that was invisible: the Windows take's
+// video was 0.8 s behind, so every shot showed the moment after the click.
+func TestShotsLandOnTheActionWhenTheVideoClockIsBehind(t *testing.T) {
+	acts := []stepcut.Action{
+		{N: 1, From: 2000, To: 2200, X: 100, Y: 100, Rect: [4]int{80, 90, 40, 20}},
+		{N: 2, From: 4000, To: 4200, X: 300, Y: 200, Rect: [4]int{280, 190, 40, 20}},
+	}
+	// 800 ms behind: what the Windows take measured.
+	shifted := shiftActions(acts, 800)
+	if shifted[0].From != 1200 || shifted[1].From != 3200 {
+		t.Fatalf("shifted actions start at %d and %d, want 1200 and 3200", shifted[0].From, shifted[1].From)
+	}
+	if acts[0].From != 2000 {
+		t.Fatal("shifting changed the caller's actions in place")
+	}
+	// And a shift that would run off the front of the video stops at zero
+	// rather than going negative.
+	if got := shiftActions(acts, 3000); got[0].From != 0 {
+		t.Fatalf("a shift past the start gave %d, want 0", got[0].From)
+	}
+	// No measurement means no shift at all.
+	if got := shiftActions(acts, 0); &got[0] != &acts[0] {
+		t.Fatal("an unmeasured clock copied the actions anyway")
+	}
+	// The floor moves with a measured offset, so the first step is not clamped
+	// to a moment 800 ms after it happened.
+	opts := stepcut.Options{Open: 480, Lead: 220, Tail: 700, PullBack: 260, WindowFrom: 2002 - 800}
+	shots := stepcut.Build(shifted, 800, 600, opts)
+	if len(shots) == 0 {
+		t.Fatal("no shots")
+	}
+	if shots[0].From > 1400 {
+		t.Fatalf("the first shot starts at %d, want near the action at 1200", shots[0].From)
 	}
 }

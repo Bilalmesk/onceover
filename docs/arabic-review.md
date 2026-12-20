@@ -25,6 +25,8 @@ English, because that is what the reader will see on their own screen.
 | `guide` | Guide | الدليل |
 | `walk` | Walkthrough | الجولة التفاعلية |
 | `stepsHead` | Steps | الخطوات |
+| `md` | Markdown | Markdown |
+| `gif` | GIF | GIF |
 | `s1` | Click "New invoice" | اضغط على «فاتورة جديدة» |
 | `s2` | Type "Acme Studios" | اكتب «Acme Studios» |
 | `s2d` | Customer field | حقل العميل |

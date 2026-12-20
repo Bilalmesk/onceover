@@ -26,7 +26,14 @@ type stepJS struct {
 }
 
 // HTML writes the interactive walkthrough.
-func HTML(p *project.Project, steps []guide.Step, o guide.Options, outPath string) error {
+// embedBudget is how much clip goes inside the page. A variable rather than a
+// constant so the test that covers the oversized path can lower it instead of
+// writing twenty megabytes to disk.
+var embedBudget int64 = 20 << 20
+
+// HTML writes the walkthrough. The bool says whether the clip travels inside
+// the file or beside it, so the build can tell the person which they have.
+func HTML(p *project.Project, steps []guide.Step, o guide.Options, outPath string) (bool, error) {
 	dir := p.Out("guide")
 	var data []stepJS
 	for _, s := range steps {
@@ -39,7 +46,7 @@ func HTML(p *project.Project, steps []guide.Step, o guide.Options, outPath strin
 		}
 		b, err := os.ReadFile(filepath.Join(dir, img))
 		if err != nil {
-			return err
+			return false, err
 		}
 		data = append(data, stepJS{
 			Title: s.Title, Det: s.Detail,
@@ -51,9 +58,28 @@ func HTML(p *project.Project, steps []guide.Step, o guide.Options, outPath strin
 	if title == "" {
 		title = "Walkthrough"
 	}
-	clip := ""
-	if _, err := os.Stat(p.Out("clip.mp4")); err == nil {
-		clip = "clip.mp4"
+	// The walkthrough is a single file a person can send. The pictures are
+	// already inside it; the clip was the one thing left behind as a sibling,
+	// which meant the file arrived and the playback did not.
+	//
+	// How big can that file be? Measured, on a 14.3s clip padded to size and
+	// opened in Chrome: a 2 MB clip was ready at 165 ms, 20 MB at 477 ms, 48 MB
+	// at 1029 ms, all of them playing. The browser is not what breaks. What
+	// breaks is the file getting to the other person - Gmail's own help page
+	// puts a personal account's attachment limit at 25 MB, and a mail client
+	// counts the encoded bytes, which are a third larger than the clip. So the
+	// budget is 20 MB of clip, about 27 MB of page.
+	//
+	// Over the budget the clip stays a sibling, and the page says so where the
+	// person can read it: a sender who believes they are sending one file and
+	// is not has found out too late, which is the failure this was meant to fix.
+	clip, separate := "", false
+	if b, err := os.ReadFile(p.Out("clip.mp4")); err == nil {
+		if int64(len(b)) <= embedBudget {
+			clip = "data:video/mp4;base64," + base64.StdEncoding.EncodeToString(b)
+		} else {
+			clip, separate = "clip.mp4", true
+		}
 	}
 
 	var b strings.Builder
@@ -91,6 +117,8 @@ func HTML(p *project.Project, steps []guide.Step, o guide.Options, outPath strin
   .prog i{display:block;height:100%;background:linear-gradient(90deg,#6366f1,#a5b4fc);width:0;transition:width .25s}
   .video{position:absolute;inset:0;display:none}
   .video video{width:100%;height:100%;display:block}
+  .note{width:min(1100px,92vw);margin:0;color:#f0b46a;font-size:13px;line-height:1.45}
+  .note[hidden]{display:none}
 </style>
 </head>
 <body>
@@ -107,13 +135,17 @@ func HTML(p *project.Project, steps []guide.Step, o guide.Options, outPath strin
   <button class="btn" id="next">Next</button>
 </div>
 <div class="prog"><i id="prog"></i></div>
+<p class="note" id="clipnote" hidden></p>
 <script>
 const STEPS = `)
 	b.WriteString(jsonSteps(data))
 	b.WriteString(`;
 const CLIP = ` + strconv.Quote(clip) + `;
+const CLIP_SEPARATE = ` + strconv.FormatBool(separate) + `;
+const NOTE = ` + strconv.Quote("The video travels beside this page as clip.mp4. It is too big to travel inside the page, so send both files together.") + `;
 let i = 0;
 const $ = id => document.getElementById(id);
+if (CLIP_SEPARATE) { const n = $('clipnote'); n.textContent = NOTE; n.hidden = false; }
 function render(){
   const s = STEPS[i];
   $('shot').src = s.img;
@@ -155,7 +187,10 @@ document.addEventListener('keydown', e => {
 render();
 </script>
 </body></html>`)
-	return os.WriteFile(outPath, []byte(b.String()), 0o644)
+	if err := os.WriteFile(outPath, []byte(b.String()), 0o644); err != nil {
+		return false, err
+	}
+	return !separate, nil
 }
 
 func jsonSteps(s []stepJS) string {

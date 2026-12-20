@@ -24,6 +24,49 @@ jobs:
         with:
           go-version: "1.26"
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg tesseract-ocr
+      # A published tag never moves, so shipping means bumping the version. That
+      # rule is silent when someone forgets: the release job correctly publishes
+      # nothing, and in the run list that looks exactly like a release that
+      # worked. So a push to main that changes the app under a version that is
+      # already out is a red step with the sentence that explains it. The three
+      # outcomes then each say what they are: published, already published from
+      # an earlier commit, or this.
+      #
+      # The comparison is against what is published, not against the previous
+      # commit's version: several commits can land under one unreleased version,
+      # and that is a release in progress rather than a mistake.
+      - name: a change to the app comes with a version to ship it under
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          before="${{ github.event.before }}"
+          if [ -z "$before" ] || [ "$before" = "0000000000000000000000000000000000000000" ]; then
+            echo "first push to this branch: nothing to compare"
+            exit 0
+          fi
+          if ! git fetch -q --depth=1 origin "$before" 2>/dev/null; then
+            echo "::warning title=No version check::could not fetch $before, so this push was not checked against it"
+            exit 0
+          fi
+          changed=$(git diff --name-only "$before" HEAD)
+          # The app is the Go code and the page. Tests, docs, the site and the
+          # workflows are not: a change to those ships nothing to a person.
+          app=$(echo "$changed" | grep -E '\.go$|^ui/' | grep -vE '_test\.go$' || true)
+          if [ -z "$app" ]; then
+            echo "no app code changed, so no version is needed"
+            exit 0
+          fi
+          version=$(sed -n 's/^var version = "\(.*\)"$/\1/p' cmd/onceover/main.go)
+          if [ -z "$version" ]; then
+            echo "::error title=No version::cmd/onceover/main.go has no version line"
+            exit 1
+          fi
+          echo "app files changed: $(echo "$app" | tr '\n' ' ')"
+          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error title=Nothing will publish::this changes the app but v$version is already published, so nothing will publish. Bump the version in cmd/onceover/main.go and add docs/release-notes-<version>.md."
+            exit 1
+          fi
+          echo "v$version is not published yet, so this push can publish"
       - run: go build ./...
       - run: go vet ./...
       - run: go test ./...
@@ -424,6 +467,17 @@ jobs:
           Copy-Item -Recurse $out "built-from-the-window" -Force
           Copy-Item (Join-Path $take.FullName "take.json") "built-from-the-window" -Force
           Copy-Item (Join-Path $take.FullName "events.jsonl") "built-from-the-window" -Force
+          # Five frames of the source at fixed moments, so the clock question can
+          # be answered by looking rather than by reasoning: if the source's own
+          # 0s is not the window the take is about, the clip's time and the
+          # events' time are offset and every shot is early. A few hundred
+          # kilobytes, and it answers in one look.
+          New-Item -ItemType Directory -Force "built-from-the-window\source-strip" | Out-Null
+          foreach ($t in @(0, 0.5, 1, 1.5, 2)) {
+            $png = "built-from-the-window\source-strip\source-$($t)s.png"
+            & ffmpeg -y -v error -ss $t -i (Join-Path $take.FullName "source.mp4") -frames:v 1 $png
+            if (-not (Test-Path $png)) { throw "no source frame at ${t}s" }
+          }
           if ($clip.Length -lt 20000) { throw "the window's clip is only $($clip.Length) bytes" }
 
           # The three things the artifact is judged on, checked rather than
@@ -493,6 +547,13 @@ jobs:
           python scripts/stillness.py (Join-Path $out "clip.mp4") --min 70
           if ($LASTEXITCODE -ne 0) { throw "the clip is not mostly still (stillness.py exited $LASTEXITCODE)" }
 
+          # The short loop is cut from that clip, so it is the same measure on
+          # the thing a person actually puts at the top of a README.
+          $gif = Join-Path $out "preview.gif"
+          if (-not (Test-Path $gif)) { throw "the build wrote no preview.gif" }
+          python scripts/stillness.py $gif --min 70
+          if ($LASTEXITCODE -ne 0) { throw "the short loop is not mostly still (stillness.py exited $LASTEXITCODE)" }
+
           # The guide carries when the take happened, not when the build ran. A
           # date a unit or a timezone out fails here rather than in a picture.
           $guide = Get-Content (Join-Path $out "guide.html") -Raw
@@ -544,12 +605,25 @@ jobs:
           ls -l Onceover-Setup.exe
           # Only the commit that is the tip of main publishes. A superseded run
           # still builds and still keeps its artifact, so its take can be read -
-          # it just does not stand on the release, and the tag can never be a
-          # commit behind main.
+          # it just does not stand on the release. The version check below is the
+          # one that protects the tag; this one keeps a release from being made
+          # from a commit that is already behind.
           git fetch -q origin main
           tip=$(git rev-parse origin/main)
           if [ "$GITHUB_SHA" != "$tip" ]; then
             echo "superseded by ${tip:0:7}: nothing published from ${GITHUB_SHA:0:7}"
+            # A green job that published nothing looks exactly like a published
+            # one in the run list, which cost a day of releases once. So it says
+            # so twice: as an annotation on the run, and in the summary, with the
+            # commit that superseded it - the next reader should not have to open
+            # a log to find out why there is no release.
+            echo "::warning title=Nothing published::${GITHUB_SHA:0:7} was not published: main moved to ${tip:0:7} before this job ran"
+            {
+              echo "### Nothing published"
+              echo ""
+              echo "${GITHUB_SHA:0:7} was superseded by ${tip:0:7}, so this run built the installer and stood on no release."
+              echo "The release is whatever the tip of main built: https://github.com/${GITHUB_REPOSITORY}/releases"
+            } >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           # The installer that goes up is the one the install step ran. That is
@@ -576,7 +650,25 @@ jobs:
           TAG="v$VERSION"
           NOTES="docs/release-notes-$VERSION.md"
           if [ ! -f "$NOTES" ]; then echo "no release notes at $NOTES"; exit 1; fi
-          gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag 2>/dev/null || true
+          # A published tag never moves. The thing at that name is the thing that
+          # was tested and shipped, and moving it means two people holding
+          # "v0.1.1" can have different binaries with the same version - and the
+          # next time something is wrong, nobody can tell which build is in front
+          # of them. So the question is the version, not the tip: if it is
+          # already out, this run says so and publishes nothing.
+          if existing=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url --jq .url 2>/dev/null); then
+            from=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '.object.sha[0:7]' 2>/dev/null || echo "an earlier commit")
+            echo "$TAG is already published from $from; nothing published from ${GITHUB_SHA:0:7}"
+            echo "::warning title=Nothing published::$TAG is already published from $from; nothing published from ${GITHUB_SHA:0:7}"
+            {
+              echo "### Nothing published"
+              echo ""
+              echo "$TAG is already published from $from, so this run built the installer and stood on no release. A published tag does not move: bump the app's version to ship a new build."
+              echo ""
+              echo "Already out: $existing"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
             --title "Onceover $VERSION" \
             --notes-file "$NOTES" \

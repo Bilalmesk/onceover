@@ -40,6 +40,12 @@ type Options struct {
 	Open     int64   // ms of the whole window before the first step
 	Lead     int64   // ms of the action shown before it happens
 	Tail     int64   // ms held after it
+	// WindowFrom is the earliest source millisecond the clip may use: the
+	// moment the take's own window came to the front. Everything before it is
+	// another window - a console, an inbox, whatever happened to be there -
+	// and a clip that opens on one of those is the defect people distrust
+	// screen recorders for. Zero means the take has no evidence either way.
+	WindowFrom int64
 }
 
 func (o *Options) defaults() {
@@ -84,6 +90,9 @@ func Build(actions []Action, vw, vh int, opt Options) []Shot {
 	// piece cut off, and the first frame is the one a person uses to see what
 	// they are looking at.
 	prevEnd := sorted[0].From - opt.Open
+	if prevEnd < opt.WindowFrom {
+		prevEnd = opt.WindowFrom
+	}
 	if prevEnd < 0 {
 		prevEnd = 0
 	}

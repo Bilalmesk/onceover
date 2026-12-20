@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Bilalmesk/onceover/internal/camera"
+	"github.com/Bilalmesk/onceover/internal/clock"
 	"github.com/Bilalmesk/onceover/internal/demo"
 	"github.com/Bilalmesk/onceover/internal/guide"
 	"github.com/Bilalmesk/onceover/internal/logline"
@@ -132,7 +133,42 @@ func buildTake(dir string, o buildOptions) (int, error) {
 	// a beat before the first action, and each step holds its crop for the
 	// action and a moment after it.
 	stepOpt := stepcut.Options{Open: 480, Lead: 220, Tail: 700, PullBack: 260}
-	from := firstTaskMs(p) - float64(stepOpt.Open)
+	// The clip never opens on a window that is not the take's. The take's own
+	// events say when its window came to the front, and everything before that
+	// is somebody else's screen.
+	front, window, err := windowFront(p.Events)
+	if err != nil {
+		return 0, err
+	}
+	stepOpt.WindowFrom = front
+	// The video's clock is not the event clock: the encoder starts writing a
+	// little after the recorder starts counting, and on the Windows take it was
+	// about 0.8 s behind. Every step's moment moves back by that much so the
+	// shot lands on the click rather than after it. The start floor above is
+	// The start floor is the same transition the offset is measured from, so
+	// once it is measured the floor moves with it and lands exactly where the
+	// window appeared - not a frame earlier. With no measurement the floor
+	// stays at the event time used as a video time, which cuts later than the
+	// window appeared: the conservative answer, and the one that cannot
+	// reintroduce somebody else's screen.
+	off, cerr := clock.Measure(p.Source(), front)
+	if cerr != nil {
+		fmt.Println("clock:", cerr)
+	}
+	if off != 0 {
+		if floor := front - off; floor > 0 {
+			stepOpt.WindowFrom = floor
+		}
+	}
+	if off != 0 && !o.Quiet {
+		fmt.Printf("clock: the video is %.1fs behind the events; every step's moment moved back by that much\n", float64(off)/1000)
+	}
+	from := firstTaskMs(p) - float64(stepOpt.Open) - float64(off)
+	// The timeline starts where the clip does. Cutting the clip but not the
+	// timeline would leave the two disagreeing about which second is which.
+	if float64(front) > from {
+		from = float64(front)
+	}
 	if from < 0 {
 		from = 0
 	}
@@ -174,7 +210,7 @@ func buildTake(dir string, o buildOptions) (int, error) {
 	if err := guide.SaveSteps(p, steps); err != nil {
 		return 0, fmt.Errorf("steps: %w", err)
 	}
-	shots := stepcut.Build(stepActions(steps, p.Events), p.Take.Width, p.Take.Height, stepOpt)
+	shots := stepcut.Build(shiftActions(stepActions(steps, p.Events), off), p.Take.Width, p.Take.Height, stepOpt)
 	if !o.Quiet && len(shots) > 0 {
 		held := 0
 		for _, sh := range shots {
@@ -183,6 +219,14 @@ func buildTake(dir string, o buildOptions) (int, error) {
 			}
 		}
 		fmt.Printf("video: %d steps, %d shots, begins at %.1fs\n", held, len(shots), float64(stepcut.Start(shots))/1000)
+		if front > 0 {
+			cut := front - stepcut.Start(shots)
+			if cut < 0 {
+				cut = 0
+			}
+			fmt.Printf("clip: the window is %q from %.1fs; %d ms before it was cut\n",
+				window, float64(front)/1000, cut)
+		}
 	}
 
 	if o.Only == "" || o.Only == "clip" {
@@ -209,21 +253,85 @@ func buildTake(dir string, o buildOptions) (int, error) {
 		if !o.Quiet {
 			fmt.Printf("clip: %d frames, %.1fs\n", st.Frames, st.Seconds)
 		}
+		// A short loop of one step, for the place a video will not play: the top
+		// of a README, a ticket, a chat. Cut from the finished clip so the
+		// picture shows what the clip shows - the same crop, the same caption.
+		// Failing here does not fail the build: the clip and the guide are the
+		// product, and this is the picture of it.
+		if from, length := previewWindow(steps, st.Seconds); length > 0 {
+			o.report("cutting the short loop", 0, 0)
+			err := stepcut.Gif(p.Out("clip.mp4"), p.Out("preview.gif"),
+				stepcut.GifOptions{From: from, Length: length})
+			if err != nil {
+				fmt.Println("preview.gif:", err)
+			} else if !o.Quiet {
+				fmt.Printf("preview.gif: %.1fs from %.1fs\n", length, from)
+			}
+		}
 	}
 
 	if o.Only == "" || o.Only == "guide" {
 		if err := guide.HTML(p, steps, guide.Options{RTL: o.RTL, Title: o.Title, AppName: o.App}, p.Out("guide.html")); err != nil {
 			return 0, fmt.Errorf("guide html: %w", err)
 		}
+		// The same steps as text, for the place a person already writes: the
+		// pictures stay in guide/ beside it, so the folder moves in one piece.
+		if err := guide.Markdown(p, steps, guide.Options{Title: o.Title}, p.Out("guide.md")); err != nil {
+			return 0, fmt.Errorf("guide markdown: %w", err)
+		}
 	}
 	if o.Only == "" || o.Only == "demo" {
 		o.report("writing the walkthrough", 0, 0)
-		if err := demo.HTML(p, steps, guide.Options{Title: o.Title}, p.Out("demo.html")); err != nil {
+		inside, err := demo.HTML(p, steps, guide.Options{Title: o.Title}, p.Out("demo.html"))
+		if err != nil {
 			return 0, fmt.Errorf("demo html: %w", err)
+		}
+		// Said out loud, because the person is about to send this file and the
+		// page can only warn the person who opens it afterwards.
+		if !o.Quiet {
+			if inside {
+				fmt.Println("walkthrough: one file, the clip inside it")
+			} else {
+				fmt.Println("walkthrough: the clip is too big to go inside, so the page says it travels beside it as clip.mp4")
+			}
 		}
 	}
 	o.report("finished", 0, 0)
 	return len(steps), nil
+}
+
+// previewWindow picks the moment for the short loop: the step whose frame is
+// held longest, because a loop of a held frame shows a step happening and a
+// loop of a moving one shows a camera. It stays clear of the cut at either end
+// and of the last second of the clip, and never asks for more than it has.
+func previewWindow(steps []guide.Step, clipSeconds float64) (from, length float64) {
+	if len(steps) == 0 || clipSeconds <= 0 {
+		return 0, 0
+	}
+	const longest = 2.2
+	best, bestGap := -1, 0.0
+	for i, s := range steps {
+		end := clipSeconds * 1000
+		if i+1 < len(steps) {
+			end = float64(steps[i+1].Out)
+		}
+		gap := end - float64(s.Out)
+		if gap > bestGap {
+			best, bestGap = i, gap
+		}
+	}
+	if best < 0 {
+		return 0, 0
+	}
+	start := float64(steps[best].Out)/1000 + 0.15
+	length = longest
+	if room := clipSeconds - start - 0.1; room < length {
+		length = room
+	}
+	if length < 0.8 {
+		return 0, 0
+	}
+	return start, length
 }
 
 // clipSize is the finished clip's size: the capture at its own pixels with a
@@ -249,6 +357,28 @@ func clipSize(vw, vh int) (int, int) {
 // stepActions is what the video needs to know about each step: when it starts,
 // when the action ends, where the pointer was and, when the accessibility tree
 // knew it, the control's own rectangle to frame it by.
+// shiftActions moves every action back by the measured clock offset, so an
+// action stamped at the moment of the click is looked for at the frame the
+// click is actually on.
+func shiftActions(acts []stepcut.Action, off int64) []stepcut.Action {
+	if off == 0 {
+		return acts
+	}
+	out := make([]stepcut.Action, len(acts))
+	copy(out, acts)
+	for i := range out {
+		out[i].From -= off
+		out[i].To -= off
+		if out[i].From < 0 {
+			out[i].From = 0
+		}
+		if out[i].To < 0 {
+			out[i].To = 0
+		}
+	}
+	return out
+}
+
 func stepActions(steps []guide.Step, evs []model.Event) []stepcut.Action {
 	out := make([]stepcut.Action, 0, len(steps))
 	for i, st := range steps {

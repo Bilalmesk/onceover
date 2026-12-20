@@ -89,7 +89,26 @@
     const q = '?token=' + encodeURIComponent(token);
     const base = '/out/' + encodeURIComponent(take.name) + '/';
     vbody.innerHTML = '';
-    if (kind === 'clip') {
+    if (kind === 'md' || kind === 'gif') {
+      // The two exports a person shares rather than opens in the app: the text
+      // they will paste, and the short loop they will put at the top of it.
+      // Shown here as what they are, so nobody has to go and find a file to
+      // know what they are about to send.
+      if (kind === 'gif') {
+        const img = document.createElement('img');
+        img.src = base + 'preview.gif' + q;
+        img.alt = tr('gif');
+        vbody.appendChild(img);
+        vtitle.textContent = tr('gif');
+      } else {
+        const pre = document.createElement('pre');
+        pre.className = 'mdview';
+        fetch(base + 'guide.md' + q).then((r) => r.text()).then((t) => { pre.textContent = t; })
+          .catch((e) => { pre.textContent = String(e.message || e); });
+        vbody.appendChild(pre);
+        vtitle.textContent = tr('md');
+      }
+    } else if (kind === 'clip') {
       const v = document.createElement('video');
       v.src = base + 'clip.mp4' + q;
       v.controls = true;
@@ -116,12 +135,17 @@
     if (e.key === 'Escape') closeViewer();
   });
 
-  function chips(take) {
-    const map = {clip: '.chip:nth-child(1)', guide: '.chip:nth-child(2)', demo: '.chip:nth-child(3)'};
+  function chips(take, detail) {
+    const map = {clip: '.chip:nth-child(1)', guide: '.chip:nth-child(2)', demo: '.chip:nth-child(3)',
+      md: '.chip:nth-child(4)', gif: '.chip:nth-child(5)'};
+    // What exists for this take comes from the take itself, which lists every
+    // output the build wrote; the library row is the fallback for the moment
+    // before the detail arrives.
+    const out = (detail && detail.out) || take;
     for (const k of Object.keys(map)) {
       const el = $(map[k]);
       if (!el) continue;
-      if (take[k]) {
+      if (out[k]) {
         el.onclick = () => openViewer(take, k);
         el.style.opacity = '1';
       } else {
@@ -288,7 +312,7 @@
     setText('takeTitle', take.name);
     const secs = (take.seconds || 0).toFixed(1);
     setText('takeMeta', `${take.steps} steps · ${secs} s capture · ${take.width}×${take.height}`);
-    chips(take);
+    chips(take, detail);
 
     const steps = (detail && detail.steps) || [];
     currentTake = take;
