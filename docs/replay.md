@@ -100,6 +100,57 @@ passing, 1 not checked, 1 target missing". A take where nothing is checkable
 says so plainly - that take cannot tell you when it goes stale - and in the
 window it reads as a warning, not a green line.
 
+## What a step can come back as
+
+| status | meaning | counted as |
+| --- | --- | --- |
+| `found` | one control, matched by name | resolved |
+| `ambiguous` | several matched; the nearest to the recorded point was taken, and said so | resolved, flagged |
+| `matched-with-data` | matched on the leading and trailing words; the difference may be data | resolved, flagged |
+| `by-position` | no name matched, so the recorded rectangle is where it was, not where it is | **not** resolved |
+| `missing` | nothing matched, and the window's names are listed | not resolved |
+| `no-target` | the take recorded no control for this step | not checked |
+
+Only the first counts as a plain pass. `by-position` is deliberately not
+resolved: it is what the take knew, not what the window says, and a fallback
+that counts as a pass is how a renamed button goes unnoticed for a year.
+
+## Names that carry data
+
+A control called `Invoice INV-0042`, or a row named after a customer, will never
+match its own recorded name on a replay. Every step that touches one would read
+as missing, and a report that cries missing on healthy steps is worse than no
+report.
+
+So the matcher has a second rule, and only one:
+
+**Prefix and suffix.** A recorded name matches a live name when they share their
+leading word (three characters or more) and their trailing word, and differ only
+in between. `Invoice INV-0042` matches `Invoice INV-0197`. It is reported as
+`matched-with-data`, a warning that shows both strings, never a plain pass -
+because the rule cannot know that the difference is data rather than a change of
+meaning, and a person can tell in a second.
+
+The limit, stated plainly rather than discovered by a user:
+
+- A name where the data comes first (`INV-0042 · Invoice`) does not match by this
+  rule. It reports missing, with both the recorded name and every name in the
+  window, which is enough for a person to see what happened.
+- A name whose stable part is a single word shorter than three characters does
+  not match either, because "Add" and "Add note" would collide.
+- Two live controls that both satisfy the rule is the ambiguous case again: the
+  nearest to the recorded point is taken and the report says so.
+- A take recorded before this rule existed behaves exactly as it does now: exact
+  and case-insensitive matches, and misses where the name carries data.
+
+What a person does about a step that reports `matched-with-data`: nothing, if the
+step still does what it says. If the step is genuinely stale, the miss and the
+name list tell them which control went; if the name only changed its data, the
+warning is the signal that this step's target is data-bearing and will keep
+warning. That is the honest shape of it: the tool can say which step it is
+unsure about, and it cannot decide for the person whether the difference
+matters.
+
 ## replay.json is a share surface
 
 A take gets sent to a colleague. `replay.json` holds the value typed into each
