@@ -186,7 +186,9 @@ func TestShotsLandOnTheActionWhenTheVideoClockIsBehind(t *testing.T) {
 	}
 	// The floor moves with a measured offset, so the first step is not clamped
 	// to a moment 800 ms after it happened.
-	opts := stepcut.Options{Open: 480, Lead: 220, Tail: 700, PullBack: 260, WindowFrom: 2002 - 800}
+	// The floor is the measured transition plus one frame, so the first frame of
+	// the clip is the window rather than the moment it was arriving.
+	opts := stepcut.Options{Open: 480, Lead: 220, Tail: 700, PullBack: 260, WindowFrom: 2002 - 800 + 33}
 	shots := stepcut.Build(shifted, 800, 600, opts)
 	if len(shots) == 0 {
 		t.Fatal("no shots")

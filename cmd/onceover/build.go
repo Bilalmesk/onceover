@@ -121,7 +121,15 @@ func buildTake(dir string, o buildOptions) (int, error) {
 		fmt.Println("clock:", cerr)
 	}
 	if off != 0 {
-		if floor := front - off; floor > 0 {
+		// One frame past the midpoint of the change, not on it: the frame the
+		// measurement lands on is the one where the picture is half the window
+		// and half what was there before, and a clip that opens on a blend is
+		// the same promise as the console, one frame wide.
+		frame := int64(40)
+		if p.Take.FPS > 0 {
+			frame = 1000 / int64(p.Take.FPS)
+		}
+		if floor := front - off + frame; floor > 0 {
 			stepOpt.WindowFrom = floor
 		}
 	}
