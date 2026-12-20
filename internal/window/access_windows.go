@@ -203,6 +203,13 @@ func Inspect(x, y int) Control {
 	case m.rect != [4]int{}:
 		c.Rect = m.rect
 	}
+	// Private if either tree says so, and the report says which one did. The
+	// two report it differently - UI Automation's IsPassword, the older tree's
+	// STATE_SYSTEM_PROTECTED - and a browser's field is drawn by its renderer,
+	// so one of them may be silent where the other is not. A field is treated
+	// as private on the first of them, because the failure on the other side -
+	// a password in a guide, in plain text - is the one thing in this product
+	// that shipping a fix cannot undo.
 	c.Password = u.password || m.state&stateSystemProtected != 0
 	return c
 }

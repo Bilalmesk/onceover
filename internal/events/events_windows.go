@@ -771,6 +771,25 @@ func (r *Recorder) answer(q nameQuery) {
 	if q.focus {
 		if c, ok := window.Focused(); ok {
 			ans = treeAnswer{name: c.Name, rect: c.Rect, sens: c.Password}
+			// The two trees report "private" in different ways and either one
+			// may be the only one that has it: a password box drawn by a
+			// browser's renderer can be IsPassword to UI Automation and nothing
+			// special to the older tree. So the second tree is asked about the
+			// same control - the centre of the rectangle it just named, not the
+			// pointer, which may be somewhere else entirely - and either answer
+			// makes the run private.
+			if c.Rect != [4]int{} {
+				at := window.Inspect(c.Rect[0]+c.Rect[2]/2, c.Rect[1]+c.Rect[3]/2)
+				if !ans.sens {
+					ans.sens = at.Password
+				}
+				if ans.name == "" {
+					ans.name = at.Name
+				}
+				if ans.rect == [4]int{} {
+					ans.rect = at.Rect
+				}
+			}
 		}
 	}
 	if ans.name == "" && ans.rect == [4]int{} && !ans.sens {
