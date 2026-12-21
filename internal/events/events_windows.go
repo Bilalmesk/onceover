@@ -421,12 +421,17 @@ func mouseProc(nCode int32, wParam uintptr, lParam uintptr) uintptr {
 				win := window.Root(window.WindowAt(int(ms.Pt.X), int(ms.Pt.Y)))
 				owner := window.Owner(win)
 				winTitle, winPid := "", uint32(0)
+				var winRect []int
 				if win != 0 {
 					winTitle = window.TitleOf(win)
 					winPid = window.PidOf(win)
+					if r4, ok := window.RectOf(win); ok {
+						winRect = []int{r4[0], r4[1], r4[2], r4[3]}
+					}
 				}
 				id := r.add(model.Event{T: now, Type: "click", X: x, Y: y, Button: button,
-					Win: int64(win), WinTitle: winTitle, WinOwner: int64(owner), WinPid: winPid})
+					Win: int64(win), WinTitle: winTitle, WinOwner: int64(owner), WinPid: winPid,
+					WinRect: winRect})
 				r.askName(id, int(ms.Pt.X), int(ms.Pt.Y))
 			case wmMouseWheel:
 				delta := int(int16(ms.MouseData >> 16))

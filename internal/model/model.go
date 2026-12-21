@@ -73,8 +73,15 @@ type Event struct {
 	// stop time, and the owner is the application's frame that is still there.
 	WinOwner int64  `json:"win_owner,omitempty"`
 	WinPid   uint32 `json:"win_pid,omitempty"`
-	Name     string `json:"name,omitempty"`
-	Rect     []int  `json:"rect,omitempty"`
+	// WinRect is the window's rectangle at the moment of the click, in screen
+	// pixels. Comparing it with the rectangle at stop is how a window that moved
+	// or was resized is found: a point-in-rectangle test misses a window dragged
+	// thirty pixels, because the point is still inside it, and it fires on a
+	// click that never was inside - a dropdown hanging below a combobox, a menu
+	// near the edge of a small window - where nothing moved at all.
+	WinRect []int  `json:"win_rect,omitempty"`
+	Name    string `json:"name,omitempty"`
+	Rect    []int  `json:"rect,omitempty"`
 	// ID is the event's own identity inside one take. It is written to
 	// events.jsonl, so rebuilding that take reads the same IDs back and an edit
 	// keyed by ID still finds its event; a new recording of the same task is a

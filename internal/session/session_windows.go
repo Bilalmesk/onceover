@@ -172,8 +172,15 @@ func targetWindow(evs []model.Event) ([4]int, string, bool) {
 				fmt.Printf("crop: the handle clicked at %d,%d belongs to another program now, so the take stays the whole screen\n", e.X, e.Y)
 				return [4]int{}, "", false
 			}
-			if e.X < plain[0] || e.X >= plain[0]+plain[2] || e.Y < plain[1] || e.Y >= plain[1]+plain[3] {
-				fmt.Printf("crop: the window %q moved or was resized after the click at %d,%d, so the take stays the whole screen\n", e.WinTitle, e.X, e.Y)
+			// The rectangle at the click against the rectangle now: any difference
+			// is a move at any distance. A point-in-rectangle test misses a window
+			// dragged thirty pixels and fires on a dropdown that hangs below its
+			// combobox, where nothing moved at all.
+			if len(e.WinRect) == 4 && (plain[0] != e.WinRect[0] || plain[1] != e.WinRect[1] ||
+				plain[2] != e.WinRect[2] || plain[3] != e.WinRect[3]) {
+				fmt.Printf("crop: the window %q was at %d,%d %dx%d when it was clicked and is at %d,%d %dx%d now, so the take stays the whole screen\n",
+					e.WinTitle, e.WinRect[0], e.WinRect[1], e.WinRect[2], e.WinRect[3],
+					plain[0], plain[1], plain[2], plain[3])
 				return [4]int{}, "", false
 			}
 			x, y, w, hh := plain[0], plain[1], plain[2], plain[3]
