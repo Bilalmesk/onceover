@@ -29,7 +29,13 @@ type Event struct {
 	// last keystroke, and a redaction that begins there leaves every frame of
 	// the typing itself unblurred. Epoch milliseconds, like T.
 	Start int64 `json:"start,omitempty"`
-	Sens  bool  `json:"sensitive,omitempty"`
+	// End is when the run of typing stopped, which is the last keystroke. T is
+	// when it began and Start is the same moment kept for takes recorded before
+	// the stamp was fixed. Without it a reader has to guess the run's length
+	// from the next event, and a guess that comes up short leaves the tail of a
+	// typed password unblurred and shows a guide two characters of a word.
+	End  int64 `json:"end,omitempty"`
+	Sens bool  `json:"sensitive,omitempty"`
 	// SensWhy says which of the reasons made a run private, so a report can
 	// say why a step has no text instead of leaving a person to guess:
 	// "password" when a tree said the field holds private text, "no-control"

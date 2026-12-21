@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/Bilalmesk/onceover/internal/capture"
 	"github.com/Bilalmesk/onceover/internal/events"
@@ -63,7 +62,7 @@ func (s *Session) Stop() (*model.Take, error) {
 	// The capture is of the whole desktop, because the window a person works in
 	// is not known until they start working in it. By now it is: the artifact
 	// should be of that window, not of the wallpaper and the taskbar around it.
-	region, found := targetWindow(evs)
+	region, windowName, found := targetWindow(evs)
 	// The rectangle comes from where Windows says the window is now, and the
 	// frames were taken while the person worked. Those can disagree by a few
 	// pixels - a window that moved, a frame bound that rounds - and a crop that
@@ -92,7 +91,7 @@ func (s *Session) Stop() (*model.Take, error) {
 		// The cut rectangle is the drawn one made even, because the encoder
 		// cannot take an odd width: say both, so a one-pixel difference is
 		// explained by the line rather than left to be wondered about.
-		fmt.Println(logline.Cut(targetTitle(evs), cut, region))
+		fmt.Println(logline.Cut(windowName, cut, region))
 		take.Width, take.Height = cut[2], cut[3]
 	case found:
 		fmt.Printf("crop: %v is not a usable region of the capture, so the take stays the whole screen\n", region)
@@ -130,35 +129,10 @@ func checkLeftEdge(dir string, region [4]int, found bool, width int) ([4]int, st
 	return region, logline.Edge(region, percent, distinct, away)
 }
 
-// targetTitle is the window the person spent the take in: the title that was in
-// front most often, with the document part trimmed off, the same way a guide is
-// named after its application.
-func targetTitle(evs []model.Event) string {
-	ours := window.Title()
-	counts := map[string]int{}
-	for _, e := range evs {
-		t := strings.TrimSpace(e.Title)
-		if e.Type != "focus" || t == "" || t == ours {
-			continue
-		}
-		if i := strings.LastIndex(t, " - "); i >= 0 {
-			t = strings.TrimSpace(t[i+3:])
-		}
-		counts[t]++
-	}
-	best, n := "", 0
-	for t, c := range counts {
-		if c > n || (c == n && t < best) {
-			best, n = t, c
-		}
-	}
-	return best
-}
-
 // targetWindow finds the window the task happened in and where it is on screen.
 // It says nothing when the take never left this app, so a take is never cut to
 // a rectangle that was not a task.
-func targetWindow(evs []model.Event) ([4]int, bool) {
+func targetWindow(evs []model.Event) ([4]int, string, bool) {
 	// The window the task happened in is the window the first real click went
 	// to. The system is asked which window a click at that point would go to,
 	// instead of a vote over the titles in the event stream: the vote counted
@@ -180,7 +154,7 @@ func targetWindow(evs []model.Event) ([4]int, bool) {
 		h, _, t, _, _ := window.WindowUnder(e.X, e.Y)
 		if h == 0 {
 			fmt.Printf("crop: nothing is on screen at %d,%d, where the first click landed, so the take stays the whole screen\n", e.X, e.Y)
-			return [4]int{}, false
+			return [4]int{}, "", false
 		}
 		h = window.Root(h)
 		if h == 0 || window.IsOurWindow(h) {
@@ -191,12 +165,12 @@ func targetWindow(evs []model.Event) ([4]int, bool) {
 	}
 	if hwnd == 0 {
 		fmt.Println("crop: every click landed in this app or nowhere, so the take stays the whole screen")
-		return [4]int{}, false
+		return [4]int{}, "", false
 	}
 	plain, ok := window.RectOf(hwnd)
 	if !ok {
 		fmt.Printf("crop: the window %q that was clicked at %d,%d is gone now, so the take stays the whole screen\n", title, cx, cy)
-		return [4]int{}, false
+		return [4]int{}, "", false
 	}
 	// The frame as it is drawn, not the rectangle Windows reserves for it: the
 	// difference is the invisible border, and a take cut to the reservation
@@ -206,5 +180,5 @@ func targetWindow(evs []model.Event) ([4]int, bool) {
 		x, y, w, h = fr[0], fr[1], fr[2], fr[3]
 	}
 	fmt.Println(logline.Drawn([4]int{x, y, w, h}, plain))
-	return [4]int{x, y, w, h}, true
+	return [4]int{x, y, w, h}, title, true
 }

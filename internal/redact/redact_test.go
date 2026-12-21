@@ -54,6 +54,25 @@ func TestARunWithAFieldBlursTheField(t *testing.T) {
 	}
 }
 
+// The case the reviewer found: a mouse move inside the beat used to cut the
+// span while the typing was still going, so the tail of the password showed.
+// The run's own end is in the take, so the span outlives it whatever happens
+// next.
+func TestAMouseMoveInsideTheBeatDoesNotCutAPasswordSpan(t *testing.T) {
+	evs := []model.Event{
+		{Type: "type", T: 2000, Start: 2000, End: 4000, Sens: true, SensWhy: "password", Field: []int{10, 20, 100, 30}},
+		{Type: "move", T: 2600, X: 300, Y: 400},
+		{Type: "click", T: 6000, X: 300, Y: 400},
+	}
+	spans := Spans(evs)
+	if len(spans) != 1 {
+		t.Fatalf("%d spans, want one", len(spans))
+	}
+	if spans[0].End < 5500 {
+		t.Fatalf("the span ends at %.0f, before the run's own last keystroke at 4000 plus a beat", spans[0].End)
+	}
+}
+
 // The run's end is not in the file any more, so a run longer than the beat is
 // covered to the next thing that happened rather than to its own start plus a
 // fixed 1.5 s, which would have left the end of a slow password showing.

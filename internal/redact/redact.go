@@ -53,12 +53,16 @@ func Spans(evs []model.Event) []Span {
 		case "password":
 			// The application masks the value itself once the typing stops, so
 			// only the frames where the keystrokes are visible need covering:
-			// the run, and a beat after it. The run's end is not in the file -
-			// T is its first keystroke - so the beat is counted from where it
-			// began, and stretched to the next thing that happened, which is
-			// never before the last keystroke and is where the field stops
-			// being typed into.
-			end = float64(start) + 1500
+			// the run, and a beat after it. The beat is counted from the last
+			// keystroke, which the take records: counting it from where the run
+			// began meant a run longer than the beat ended before its own last
+			// character, and a mouse move on the way to the button inside that
+			// window was enough to leave the tail of the password showing.
+			runEnd := float64(e.T)
+			if e.End > e.T {
+				runEnd = float64(e.End)
+			}
+			end = runEnd + 1500
 			if i+1 < len(evs) && float64(evs[i+1].T) > end {
 				end = float64(evs[i+1].T)
 			}
