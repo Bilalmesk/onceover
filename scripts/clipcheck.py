@@ -207,7 +207,23 @@ def frame_diffs(clip, card, size=32):
             for i in range(len(frames) - 1)]
 
 
-def onset(diffs, ms, fps, span_ms=900, quiet=6):
+def own_stretch(steps, i, margin_ms=60):
+    """The stretch of time this step owns, so its search cannot reach a neighbour.
+
+    Two steps 600 ms apart with a 600 ms window each can both see the same
+    change, and one of them will report the other's action as its own. The
+    window is bounded by the midpoints to the neighbouring steps' moments.
+    """
+    st = steps[i]
+    lo, hi = -1.0, -1.0
+    if i > 0 and steps[i - 1].get("t") is not None:
+        lo = (steps[i - 1]["t"] + st["t"]) / 2.0 + margin_ms
+    if i + 1 < len(steps) and steps[i + 1].get("t") is not None:
+        hi = (st["t"] + steps[i + 1]["t"]) / 2.0 - margin_ms
+    return lo, hi
+
+
+def onset(diffs, ms, fps, span_ms=900, quiet=6, lo_ms=None, hi_ms=None):
     """Where the step's action starts showing in the picture, in clip ms.
 
     The frame whose change rises furthest above the frames just before it,
@@ -223,6 +239,12 @@ def onset(diffs, ms, fps, span_ms=900, quiet=6):
     half = int(span_ms * fps / 1000.0)
     mid = int(ms * fps / 1000.0)
     lo, hi = max(0, mid - half), min(len(diffs), mid + half)
+    if lo_ms is not None:
+        lo = max(lo, int(lo_ms * fps / 1000.0))
+    if hi_ms is not None:
+        hi = min(hi, int(hi_ms * fps / 1000.0))
+    if hi <= lo:
+        return None
     # A threshold in absolute terms would be a number for one camera and one
     # font size: typing a line of text into a field moves a thumbnail a
     # hundredth as much as a window opening does. The floor comes from the
@@ -513,7 +535,7 @@ def main(argv):
                 limit = 2 * 1000.0 / (sfps or 25)
                 measured = 0
                 seen = []
-                for st in steps:
+                for si, st in enumerate(steps):
                     n = st.get("n", 0)
                     if n not in placed:
                         say("step %d was placed by the build" % n, False, "the build printed no line for it")
@@ -521,7 +543,8 @@ def main(argv):
                     click = st.get("click") or [0, 0]
                     box = source_box(click, (sinfo["width"], sinfo["height"]), st.get("control"))
                     diffs = frame_diffs(a.source, box)
-                    got = onset(diffs, st.get("t", 0), sfps, span_ms=600)
+                    lo_ms, hi_ms = own_stretch(steps, si)
+                    got = onset(diffs, st.get("t", 0), sfps, span_ms=600, lo_ms=lo_ms, hi_ms=hi_ms)
                     if got is None:
                         continue
                     measured += 1
