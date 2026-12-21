@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -24,6 +25,33 @@ import (
 	"github.com/Bilalmesk/onceover/internal/stepcut"
 	"github.com/Bilalmesk/onceover/internal/timeline"
 )
+
+// withheldRuns counts the typing runs whose text was not recorded, and says
+// why, sorted so the line is the same on every run of the same take.
+func withheldRuns(evs []model.Event) (int, string) {
+	counts := map[string]int{}
+	for _, e := range evs {
+		if e.Type != "type" || !e.Sens {
+			continue
+		}
+		why := e.SensWhy
+		if why == "" {
+			why = "unstated"
+		}
+		counts[why]++
+	}
+	if len(counts) == 0 {
+		return 0, ""
+	}
+	total := 0
+	reasons := make([]string, 0, len(counts))
+	for why, n := range counts {
+		total += n
+		reasons = append(reasons, fmt.Sprintf("%s %d", why, n))
+	}
+	sort.Strings(reasons)
+	return total, strings.Join(reasons, ", ")
+}
 
 // buildOptions are the choices a build takes.
 type buildOptions struct {
@@ -83,6 +111,13 @@ func buildTake(dir string, o buildOptions) (int, error) {
 		}
 		fmt.Printf("take: recorded %s (%d ms), building now %s\n",
 			recorded, p.Take.Start, time.Now().Format("2 January 2006 15:04"))
+		// A withheld run is a step with no text. Withholding is the right side
+		// to fail on, but a rule that withholds too eagerly would become a take
+		// full of unlabelled steps with nothing saying why, so the count and
+		// the reason are printed beside the take they belong to.
+		if n, why := withheldRuns(p.Events); n > 0 {
+			fmt.Printf("withheld: %d typing run(s) not recorded (%s)\n", n, why)
+		}
 	}
 
 	// The capture has to be the size the take says it is. When a cut does not
@@ -137,6 +172,30 @@ func buildTake(dir string, o buildOptions) (int, error) {
 		fmt.Printf("clock: the events are stamped %.1fs after the picture shows them; every step's moment moved back by that much\n", float64(off)/1000)
 	}
 	from := trimStart(firstTaskMs(p), float64(stepOpt.Open), float64(off), float64(front))
+	// The floor above is a moment in the events, and a window that has not been
+	// drawn yet is a black rectangle. On the Windows take the window had focus at
+	// 0.8 s and was still black at 1.0 s, so a clip starting at that floor opened
+	// on a window that was not there yet - the picture was right everywhere except
+	// its first frames, which is the one place nobody looks until a check does.
+	//
+	// The source itself says when the window appeared, using the same threshold
+	// the clock offset is measured with. It can only move the start later, never
+	// earlier, so it cannot show a screen the floor was put there to hide, and it
+	// stops at the moment the first step's picture is taken: a clip that began
+	// after that would have cut the step it is a clip of.
+	first := firstTaskMs(p) - float64(off)
+	if from < first {
+		drawn, derr := clock.Drawn(p.Source(), int64(from))
+		if derr != nil {
+			return 0, fmt.Errorf("clock: %w", derr)
+		}
+		if float64(drawn) > from && float64(drawn) <= first+float64(stepOpt.Tail) {
+			if !o.Quiet {
+				fmt.Printf("clip: the window had not drawn until %.1fs, so the clip begins there\n", float64(drawn)/1000)
+			}
+			from = float64(drawn)
+		}
+	}
 	tl := timeline.Build(p.Activity(), p.DurationMs(), timeline.Options{From: from})
 	if !o.Quiet && from > 0 {
 		fmt.Printf("clip: begins at %.1fs, the whole window before the first click\n", from/1000)
@@ -405,7 +464,13 @@ func shiftActions(acts []stepcut.Action, off int64) []stepcut.Action {
 func stepActions(steps []guide.Step, evs []model.Event) []stepcut.Action {
 	out := make([]stepcut.Action, 0, len(steps))
 	for i, st := range steps {
+		// A typing step lasts as long as the typing did. T is where the run
+		// began, so holding only 120 ms past it pulls the camera back in the
+		// middle of the word.
 		end := st.T + 120
+		if st.End > st.T {
+			end = st.End + 120
+		}
 		next := st.T + 4000
 		if i+1 < len(steps) {
 			next = steps[i+1].T

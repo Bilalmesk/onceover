@@ -99,16 +99,26 @@ type Recorder struct {
 	originY   int
 	typing    []rune
 	typeAt    int64
+	typeStart int64
 	typeX     int
 	typeY     int
 	lastMove  int64
-	lastWin   string
+	lastWin   uintptr // the window the last focus event was about, by handle
 	lastClick int64
 
 	// Counters, not events: proof the callback fired even when a key could not
 	// be turned into text.
 	keysSeen  int64
 	mouseSeen int64
+
+	// nextID numbers the events in the take. typeID is the identity reserved
+	// for the run of typing that is still being collected, and answers holds a
+	// tree answer that arrived before its event existed.
+	nextID      int64
+	typeID      int64
+	answers     map[int64]treeAnswer
+	answered    map[int64]bool
+	outstanding int64
 
 	mouseHook uintptr
 	keyHook   uintptr
@@ -125,12 +135,32 @@ type Recorder struct {
 	stopAsk chan struct{}
 }
 
-// nameQuery is a click waiting for the accessibility tree to say what was hit.
-// The hook itself must return in milliseconds, so the question is asked on
-// another thread and the answer is written back onto the event.
+// nameQuery is an event waiting for the accessibility tree to say what it
+// acted on. The hook itself must return in milliseconds, so the question is
+// asked on another thread and the answer is written back onto the event, by
+// the event's own ID.
 type nameQuery struct {
+	id   int64
 	x, y int
-	t    int64
+	// field is a run of typing, which may not have been written yet, and focus
+	// asks about the control with the keyboard focus rather than the one under
+	// the pointer: text goes into the focused control, and the pointer can be
+	// anywhere by the time the last character is typed.
+	field bool
+	focus bool
+}
+
+// treeAnswer is what the accessibility interfaces said about the control at a
+// point.
+type treeAnswer struct {
+	name string
+	rect [4]int
+	// sens is the control holding text the operating system marks private:
+	// a password box. It is the one fact in a take that must be acted on
+	// rather than written down.
+	sens bool
+	// why is which of the reasons made the run private, so a report can say it.
+	why string
 }
 
 var (
@@ -142,7 +172,8 @@ var (
 // collecting; Stop must be called to unhook and read the events.
 func Start(originX, originY int) (*Recorder, error) {
 	r := &Recorder{originX: originX, originY: originY, done: make(chan struct{}),
-		names: make(chan nameQuery, 64), stopAsk: make(chan struct{}, 1)}
+		names: make(chan nameQuery, 64), stopAsk: make(chan struct{}, 1),
+		answers: map[int64]treeAnswer{}, answered: map[int64]bool{}}
 	ready := make(chan error, 1)
 	go r.nameWorker()
 	go r.stopWatcher()
@@ -198,19 +229,22 @@ func Start(originX, originY int) (*Recorder, error) {
 	return r, nil
 }
 
-func (r *Recorder) add(e model.Event) {
+// add writes an event and returns the identity it was given, so the tree's
+// answer can be attached to it whenever it arrives.
+func (r *Recorder) add(e model.Event) int64 {
 	r.mu.Lock()
+	if e.ID == 0 {
+		e.ID = r.newIDLocked()
+	}
+	id := e.ID
 	r.ev = append(r.ev, e)
 	r.mu.Unlock()
+	return id
 }
 
-func (r *Recorder) flushTyping() {
-	if len(r.typing) == 0 {
-		return
-	}
-	text := string(r.typing)
-	r.typing = r.typing[:0]
-	r.add(model.Event{T: r.typeAt, Type: "type", X: r.typeX, Y: r.typeY, Text: text})
+func (r *Recorder) newIDLocked() int64 {
+	r.nextID++
+	return r.nextID
 }
 
 func (r *Recorder) flushTypingLoop() {
@@ -237,7 +271,19 @@ func (r *Recorder) flushTypingLocked() {
 	}
 	text := string(r.typing)
 	r.typing = r.typing[:0]
-	r.ev = append(r.ev, model.Event{T: r.typeAt, Type: "type", X: r.typeX, Y: r.typeY, Text: text})
+	id := r.typeID
+	r.typeID = 0
+	// T is when the run began, which is when the step happened; typeAt is the
+	// last keystroke and is only what the idle flush reads. The two were one
+	// field, and the last keystroke won, so every type step sat the length of
+	// its run - about 300 ms for twelve characters - after its own first key.
+	e := model.Event{T: r.typeStart, Start: r.typeStart, End: r.typeAt, Type: "type", X: r.typeX, Y: r.typeY, Text: text, ID: id}
+	if a, ok := r.answers[id]; ok {
+		r.applyTreeAnswer(&e, a)
+		r.answered[id] = true
+		delete(r.answers, id)
+	}
+	r.ev = append(r.ev, e)
 }
 
 func (r *Recorder) pollForeground() {
@@ -259,10 +305,20 @@ func (r *Recorder) pollForeground() {
 				continue
 			}
 			title := syscall.UTF16ToString(buf[:n])
-			if title == "" || title == r.lastWin {
+			// A window is identified by its handle, not by its title. Comparing
+			// titles meant that an application renaming itself mid-task - Notepad
+			// adding the * that says the document is unsaved, after the first
+			// character was typed - counted as a different window: the run was
+			// flushed there and one step became two, "invoice" and " 4821".
+			if title == "" || h == r.lastWin {
 				continue
 			}
-			r.lastWin = title
+			r.lastWin = h
+			// A different window is a different field: the run of typing that
+			// ended here is not the run that starts there.
+			r.mu.Lock()
+			r.flushTypingLocked()
+			r.mu.Unlock()
 			r.add(model.Event{T: model.Now(), Type: "focus", Title: title})
 		}
 	}
@@ -290,6 +346,19 @@ func (r *Recorder) Stop() []model.Event {
 		r.mu.Lock()
 		r.flushTypingLocked()
 		r.mu.Unlock()
+		// An answer still on its way belongs to this take: the last thing a
+		// person typed is exactly the field the guide has to name, and a
+		// recording stopped a moment after the typing would otherwise lose it.
+		// The wait has to be at least as long as a question's own deadline, or a
+		// run whose answer is still coming is written without it - and a run
+		// written without an answer is a run whose text was kept.
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if atomic.LoadInt64(&r.outstanding) == 0 {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
 		if r.threadID != 0 {
 			procPostThreadMessage.Call(uintptr(r.threadID), 0x0012 /* WM_QUIT */, 0, 0)
 		}
@@ -297,6 +366,19 @@ func (r *Recorder) Stop() []model.Event {
 		case <-r.done:
 		case <-time.After(2 * time.Second):
 		}
+		// Fail closed on the last question: a typed run whose answer never came
+		// is withheld, because the one thing that cannot be recovered is a
+		// password written into a take.
+		r.mu.Lock()
+		for i := range r.ev {
+			if r.ev[i].Type != "type" || r.ev[i].Sens || r.answered[r.ev[i].ID] {
+				continue
+			}
+			r.ev[i].Sens = true
+			r.ev[i].SensWhy = "no-answer"
+			r.ev[i].Text = ""
+		}
+		r.mu.Unlock()
 	})
 	return r.Snapshot()
 }
@@ -324,9 +406,38 @@ func mouseProc(nCode int32, wParam uintptr, lParam uintptr) uintptr {
 				if wParam == wmRButtonDn {
 					button = 2
 				}
+				// A click ends the run of typing before it. Without this, typing a
+				// username, clicking the password box and typing again inside the
+				// idle window makes one run named after the username field, with
+				// the password's characters inside it - and the field that was
+				// asked about is the wrong one, so nothing is withheld.
+				r.mu.Lock()
+				r.flushTypingLocked()
+				r.mu.Unlock()
 				r.lastClick = now
-				r.add(model.Event{T: now, Type: "click", X: x, Y: y, Button: button})
-				r.askName(int(ms.Pt.X), int(ms.Pt.Y), now)
+				// The window this click went to, read now rather than at stop
+				// time: a popup that has closed, a window that moved or a click
+				// on the taskbar all make the later question a different one.
+				win := window.Root(window.WindowAt(int(ms.Pt.X), int(ms.Pt.Y)))
+				owner := window.Owner(win)
+				winTitle, winPid := "", uint32(0)
+				var winRect, ownerRect []int
+				if win != 0 {
+					winTitle = window.TitleOf(win)
+					winPid = window.PidOf(win)
+					if r4, ok := window.RectOf(win); ok {
+						winRect = []int{r4[0], r4[1], r4[2], r4[3]}
+					}
+				}
+				if owner != 0 {
+					if r4, ok := window.RectOf(owner); ok {
+						ownerRect = []int{r4[0], r4[1], r4[2], r4[3]}
+					}
+				}
+				id := r.add(model.Event{T: now, Type: "click", X: x, Y: y, Button: button,
+					Win: int64(win), WinTitle: winTitle, WinOwner: int64(owner), WinPid: winPid,
+					WinRect: winRect, WinOwnerRect: ownerRect})
+				r.askName(id, int(ms.Pt.X), int(ms.Pt.Y))
 			case wmMouseWheel:
 				delta := int(int16(ms.MouseData >> 16))
 				r.add(model.Event{T: now, Type: "scroll", X: x, Y: y, DY: delta / 120})
@@ -361,15 +472,26 @@ func keyProc(nCode int32, wParam uintptr, lParam uintptr) uintptr {
 				ch, text = charForVK(kb.VkCode, held(vkShift))
 			}
 			if text && ch >= 32 {
+				// The first character of a run is where the field is asked
+				// about: the run is one event, so it is asked once, and the
+				// answer has the whole run to arrive in.
+				var askID int64
+				var askX, askY int
 				r.mu.Lock()
 				if len(r.typing) == 0 {
-					r.typeAt = now
 					cx, cy := cursor()
+					r.typeAt = now
+					r.typeStart = now
 					r.typeX, r.typeY = cx-r.originX, cy-r.originY
+					r.typeID = r.newIDLocked()
+					askID, askX, askY = r.typeID, cx, cy
 				}
 				r.typing = append(r.typing, ch)
 				r.typeAt = now
 				r.mu.Unlock()
+				if askID != 0 {
+					r.askField(askID, askX, askY)
+				}
 			} else if isModifier(kb.VkCode) {
 				// A modifier on its own is not a step in a task.
 			} else {
@@ -583,6 +705,15 @@ func ClickScreen(x, y int) {
 	time.Sleep(30 * time.Millisecond)
 }
 
+// MovePointer puts the pointer somewhere without clicking. It exists so a proof
+// can move the pointer away from a field after clicking into it, and show that
+// the field was named by the keyboard focus rather than by where the pointer
+// happened to be.
+func MovePointer(x, y int) {
+	procSetCursorPos.Call(uintptr(x), uintptr(y))
+	time.Sleep(30 * time.Millisecond)
+}
+
 // SyntheticType sends a printable character through the real input path, using
 // SendInput, which is what a person's keyboard actually produces. keybd_event
 // stays as a fallback because it is the one API that has never been removed.
@@ -639,16 +770,30 @@ func Describe(ev []model.Event) string {
 	return strings.TrimSpace(b.String())
 }
 
-// askName queues a click for the accessibility tree. It never blocks: the hook
-// is on a thread with a deadline, and a slow answer is worth less than a hook
-// that keeps working.
-func (r *Recorder) askName(x, y int, t int64) {
-	if r.names == nil {
+// askName queues an event for the accessibility tree. It never blocks: the
+// hook is on a thread with a deadline, and a slow answer is worth less than a
+// hook that keeps working.
+func (r *Recorder) askName(id int64, x, y int) {
+	r.enqueue(nameQuery{id: id, x: x, y: y})
+}
+
+// askField asks about the control the text is going into: the focused one when
+// the tree can name it, and the one under the pointer when it cannot.
+func (r *Recorder) askField(id int64, x, y int) {
+	r.enqueue(nameQuery{id: id, x: x, y: y, field: true, focus: true})
+}
+
+func (r *Recorder) enqueue(q nameQuery) {
+	if r.names == nil || q.id == 0 {
 		return
 	}
+	atomic.AddInt64(&r.outstanding, 1)
 	select {
-	case r.names <- nameQuery{x: x, y: y, t: t}:
+	case r.names <- q:
 	default:
+		// The queue is full: an answer nobody is waiting for is worth less than
+		// a queue that never blocks the hook.
+		atomic.AddInt64(&r.outstanding, -1)
 	}
 }
 
@@ -658,33 +803,157 @@ func (r *Recorder) nameWorker() {
 	for {
 		select {
 		case <-r.done:
-			return
-		case q := <-r.names:
-			// A click in this app's own window is the operator stopping the
-			// recording, not part of the task. It is marked here, where the
-			// window under the point is the real one, and dropped when the take
-			// is cut.
-			ours := window.IsOurWindowAt(q.x, q.y)
-			name, rect, ok := window.ControlAt(q.x, q.y)
-			r.mu.Lock()
-			for i := len(r.ev) - 1; i >= 0; i-- {
-				if r.ev[i].T == q.t && r.ev[i].Type == "click" {
-					if ours {
-						r.ev[i].Drop = true
-						break
-					}
-					if ok {
-						if name != "" {
-							r.ev[i].Name = name
-						}
-						if rect != [4]int{} {
-							r.ev[i].Rect = []int{rect[0] - r.originX, rect[1] - r.originY, rect[2], rect[3]}
-						}
-					}
-					break
+			// Anything already queued was asked before the take ended, so it is
+			// answered before the worker stops rather than thrown away.
+			for {
+				select {
+				case q := <-r.names:
+					r.answer(q)
+				default:
+					return
 				}
 			}
-			r.mu.Unlock()
+		case q := <-r.names:
+			r.answer(q)
 		}
+	}
+}
+
+// answer asks the tree and attaches what it said to the event that asked.
+func (r *Recorder) answer(q nameQuery) {
+	defer atomic.AddInt64(&r.outstanding, -1)
+
+	// Two and a half seconds: long enough for a cold UI Automation call into a
+	// browser, short enough that a provider that never answers cannot hold up
+	// the rest of the take.
+	//
+	// A tree that does not answer must not stop the next question being asked:
+	// one call that never returns would leave every later step unnamed for the
+	// rest of the take. So the question has a deadline, and a question that
+	// misses it is answered with nothing rather than with a guess.
+	ans, _, ours := askTree(q)
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := len(r.ev) - 1; i >= 0; i-- {
+		if r.ev[i].ID != q.id {
+			continue
+		}
+		r.answered[q.id] = true
+		if ours {
+			r.ev[i].Drop = true
+		} else {
+			r.applyTreeAnswer(&r.ev[i], ans)
+		}
+		return
+	}
+	if q.field {
+		// The run of typing has not been written yet: the answer waits for it.
+		r.answers[q.id] = ans
+	}
+}
+
+// askTree asks the interfaces about an event, with a deadline. A click in this
+// app's own window is the operator stopping the recording, not part of the
+// task, and that is decided here, where the window under the point is the real
+// one.
+func askTree(q nameQuery) (ans treeAnswer, named, ours bool) {
+	type result struct {
+		ans   treeAnswer
+		named bool
+		ours  bool
+	}
+	done := make(chan result, 1)
+	go func() {
+		ours := window.IsOurWindowAt(q.x, q.y)
+		var a treeAnswer
+		named := false
+		if q.focus {
+			if c, ok := window.Focused(); ok {
+				a = treeAnswer{name: c.Name, rect: c.Rect, sens: c.Password}
+				if a.sens {
+					a.why = "password"
+				}
+				named = c.IsTextField()
+				// The two trees report "private" in different ways and either
+				// one may be the only one that has it: a password box drawn by
+				// a browser's renderer can be IsPassword to UI Automation and
+				// nothing special to the older tree. So the second tree is asked
+				// about the same control - the centre of the rectangle it just
+				// named, not the pointer, which may be somewhere else entirely.
+				if c.Rect != [4]int{} {
+					at := window.Inspect(c.Rect[0]+c.Rect[2]/2, c.Rect[1]+c.Rect[3]/2)
+					if !a.sens && at.Password {
+						a.sens = true
+						a.why = "password"
+					}
+					if a.name == "" {
+						a.name = at.Name
+					}
+					if a.rect == [4]int{} {
+						a.rect = at.Rect
+					}
+					named = named || at.IsTextField()
+				}
+			}
+		}
+		if a.name == "" && a.rect == [4]int{} && !a.sens {
+			c := window.Inspect(q.x, q.y)
+			a = treeAnswer{name: c.Name, rect: c.Rect, sens: c.Password}
+			if a.sens {
+				a.why = "password"
+			}
+			named = named || c.IsTextField()
+		}
+		if q.field && !a.sens && !named {
+			// Neither tree named a control a person could have typed into. What
+			// they typed is not recorded, because the one case this cannot
+			// afford to get wrong is a field that had not been named yet - a
+			// page whose accessibility tree is still coming up looks exactly
+			// like this.
+			a.sens = true
+			a.why = "no-control"
+		}
+		done <- result{ans: a, named: named, ours: ours}
+	}()
+	select {
+	case r := <-done:
+		return r.ans, r.named, r.ours
+	case <-time.After(2500 * time.Millisecond):
+		// No answer in time. A typed run is withheld on a missing answer, which
+		// is the safe side; a click simply goes unnamed. The reason is its own
+		// - "timeout", not "no-control" - because a slow tree and a canvas app
+		// produce the same missing label and only one of them is worth raising
+		// the deadline for.
+		if q.field {
+			return treeAnswer{sens: true, why: "timeout"}, false, false
+		}
+		return treeAnswer{}, false, false
+	}
+}
+
+// applyTreeAnswer writes what the trees said onto an event. Rect is moved into
+// the capture's own space, and a typed run gets the control as its field: that
+// rectangle is where the text went, which is what the guide names and what the
+// redactor hides.
+//
+// A field the operating system marks private is marked on the event and its
+// text is dropped here, at the moment the answer arrives. Blurring the pixels
+// is the renderer's job; not keeping the password in the take file is this
+// one's, and a take file is a thing people copy around.
+func (r *Recorder) applyTreeAnswer(e *model.Event, a treeAnswer) {
+	if a.name != "" {
+		e.Name = a.name
+	}
+	if a.rect != [4]int{} {
+		e.Rect = []int{a.rect[0] - r.originX, a.rect[1] - r.originY, a.rect[2], a.rect[3]}
+		if e.Type == "type" {
+			e.Field = e.Rect
+		}
+	}
+	if a.sens && e.Type == "type" {
+		e.Sens = true
+		e.SensWhy = a.why
+		e.Text = ""
 	}
 }

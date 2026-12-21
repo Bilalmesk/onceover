@@ -41,9 +41,12 @@ type Step struct {
 	// when the accessibility tree or the field knew it. It is what a video
 	// frames a step by; Crop is what the picture shows, which is wider.
 	Control [4]int
-	Target  [4]int // the outlined control, in crop pixels
-	Plain   string // the same picture without the outline, for the walkthrough
-	Hot     [4]float64
+	// End is when the typing of this step stopped, for a step that is typing.
+	// T is where it began; the clip holds the frame from one to the other.
+	End    int64
+	Target [4]int // the outlined control, in crop pixels
+	Plain  string // the same picture without the outline, for the walkthrough
+	Hot    [4]float64
 }
 
 // Options tune the guide.
@@ -84,6 +87,10 @@ type action struct {
 	// time, which is where a button's own words come from.
 	name string
 	rect []int
+	// end is when the typing of this step stopped, for a step that is typing:
+	// the guide shows the value that was entered, so its picture is taken after
+	// the run rather than a fixed moment into it.
+	end int64
 }
 
 // actions folds clicks and the typing that follows them into single steps.
@@ -111,9 +118,10 @@ func actions(evs []model.Event) []action {
 					lastClick.rect = e.Rect
 				}
 				lastClick.t = e.T
+				lastClick.end = e.End
 				continue
 			}
-			acts = append(acts, action{t: e.T, kind: "type", x: e.X, y: e.Y, text: e.Text, sens: e.Sens, field: e.Field, name: e.Name, rect: e.Rect})
+			acts = append(acts, action{t: e.T, kind: "type", x: e.X, y: e.Y, text: e.Text, sens: e.Sens, field: e.Field, name: e.Name, rect: e.Rect, end: e.End})
 			lastClick = &acts[len(acts)-1]
 		}
 	}
@@ -137,7 +145,13 @@ func Derive(p *project.Project, cam *camera.Cam, tl *timeline.Map, o Options) ([
 		// after, so the guide shows the text that was entered.
 		var shot int64
 		if a.kind == "type" {
+			// After the last keystroke: a run is as long as the person typed,
+			// and a picture taken 480 ms into a two-second value shows the
+			// first two characters of the word the step is named after.
 			shot = a.t + 480
+			if a.end > a.t {
+				shot = a.end + 480
+			}
 		} else {
 			shot = a.t - 140
 		}
@@ -154,7 +168,7 @@ func Derive(p *project.Project, cam *camera.Cam, tl *timeline.Map, o Options) ([
 			return nil, err
 		}
 
-		st := Step{N: i + 1, T: a.t, Shot: shot, Kind: a.kind, Click: [2]int{a.x, a.y},
+		st := Step{N: i + 1, T: a.t, End: a.end, Shot: shot, Kind: a.kind, Click: [2]int{a.x, a.y},
 			Out: tl.Out(float64(a.t) - float64(o.ClockMs))}
 
 		// Crop: a window around the control, at native resolution.
@@ -247,9 +261,23 @@ func Derive(p *project.Project, cam *camera.Cam, tl *timeline.Map, o Options) ([
 		}
 
 		if a.sens {
-			// Blur the whole field, not just the text run.
-			r := image.Rect(a.field[0]-x0-6, a.field[1]-y0-6, a.field[0]-x0+a.field[2]+6, a.field[1]-y0+a.field[3]+6)
-			blurRegion(shotImg, r.Inset(-4).Intersect(shotImg.Bounds()))
+			// Blur the whole field, not just the text run - and when there is no
+			// field to blur, blur the picture. A run can be withheld because the
+			// tree named no control at all, and in that case there is no
+			// rectangle: guessing one would leave the text that was withheld
+			// visible in the guide, which is the one outcome the rule exists to
+			// prevent. The old code indexed a.field[0] unconditionally and
+			// panicked on exactly that take.
+			// A rectangle with no width or height is no rectangle: every other
+			// branch in this file asks for a.field[2] > 0 as well, and a
+			// withheld run carrying [x, y, 0, 0] would otherwise blur a
+			// four-pixel box and leave the picture readable.
+			if len(a.field) == 4 && a.field[2] > 0 && a.field[3] > 0 {
+				r := image.Rect(a.field[0]-x0-6, a.field[1]-y0-6, a.field[0]-x0+a.field[2]+6, a.field[1]-y0+a.field[3]+6)
+				blurRegion(shotImg, r.Inset(-4).Intersect(shotImg.Bounds()))
+			} else {
+				blurRegion(shotImg, shotImg.Bounds())
+			}
 		}
 		// The walkthrough gets the same picture without the outline and the
 		// badge: it draws its own highlight, and two boxes on one control read

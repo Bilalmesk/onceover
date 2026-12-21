@@ -14,23 +14,71 @@ import (
 type Span struct {
 	Start, End float64 // ms; End 0 means to the end of the take
 	Rect       image.Rectangle
+	// Whole hides the entire frame: used when a run was withheld and no
+	// rectangle is known for it.
+	Whole bool
 }
 
 // Spans derives the redactions from the event stream.
 func Spans(evs []model.Event) []Span {
 	var out []Span
-	for _, e := range evs {
+	for i, e := range evs {
 		if e.Type != "type" || !e.Sens {
 			continue
 		}
 		r := image.Rect(0, 0, 0, 0)
+		whole := false
 		if len(e.Field) == 4 {
 			r = image.Rect(e.Field[0], e.Field[1], e.Field[0]+e.Field[2], e.Field[1]+e.Field[3])
 		} else {
-			// No field geometry: cover the control the typing started in.
-			r = image.Rect(e.X-150, e.Y-24, e.X+150, e.Y+24)
+			// No field geometry. The run was withheld because no tree named the
+			// control, so there is no rectangle to blur and guessing one leaves
+			// the text visible beside the guess: the whole frame is hidden
+			// instead. A missing label costs a person ten seconds; a password in
+			// a video cannot be taken back.
+			whole = true
 		}
-		out = append(out, Span{Start: float64(e.T), End: 0, Rect: r})
+		// The span begins when the run began. T is that moment in a take
+		// recorded since the stamp was fixed, and Start is it in one recorded
+		// before that, where T was the last keystroke and a blur starting there
+		// left every frame of the typing itself showing what was typed.
+		start := e.T
+		if e.Start != 0 && e.Start < start {
+			start = e.Start
+		}
+		// How long to hide it depends on why it was withheld, not on whether a
+		// rectangle came with it.
+		var end float64
+		switch e.SensWhy {
+		case "password":
+			// The application masks the value itself once the typing stops, so
+			// only the frames where the keystrokes are visible need covering:
+			// the run, and a beat after it. The beat is counted from the last
+			// keystroke, which the take records: counting it from where the run
+			// began meant a run longer than the beat ended before its own last
+			// character, and a mouse move on the way to the button inside that
+			// window was enough to leave the tail of the password showing.
+			runEnd := float64(e.T)
+			if e.End > e.T {
+				runEnd = float64(e.End)
+			}
+			end = runEnd + 1500
+			if i+1 < len(evs) && float64(evs[i+1].T) > end {
+				end = float64(evs[i+1].T)
+			}
+		default:
+			// "no-control", "no-answer" and anything unstated: where the text
+			// went is unknown, and if it went somewhere visible it stays
+			// visible. So it is hidden until the screen changes - the next
+			// click - or to the end of the take when nothing follows.
+			for _, n := range evs[i+1:] {
+				if n.Type == "click" {
+					end = float64(n.T)
+					break
+				}
+			}
+		}
+		out = append(out, Span{Start: float64(start), End: end, Rect: r, Whole: whole})
 	}
 	return out
 }
@@ -40,6 +88,10 @@ func Spans(evs []model.Event) []Span {
 func Blur(img *image.RGBA, spans []Span, t float64, radius int) {
 	for _, s := range spans {
 		if t < s.Start || (s.End > 0 && t > s.End) {
+			continue
+		}
+		if s.Whole {
+			BoxBlur(img, img.Bounds(), radius)
 			continue
 		}
 		BoxBlur(img, s.Rect, radius)

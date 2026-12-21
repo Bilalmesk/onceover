@@ -199,6 +199,36 @@ jobs:
           .\onceover.exe selftest --dir selftest --seconds 2
           if ($LASTEXITCODE -ne 0) { throw "selftest exited $LASTEXITCODE" }
 
+      # A typed-into field used to be blank: the tree was only asked on clicks,
+      # so a step could not say which field a person typed in and the redactor
+      # had no rectangle to hide. This asks a real text box in another process
+      # what it is, clicks into it, types, and reads back what the recorder
+      # wrote into the take.
+      - name: a typed-into field is named
+        shell: pwsh
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          go build -o onceover.exe ./cmd/onceover
+          if ($LASTEXITCODE -ne 0) { throw "build exited $LASTEXITCODE" }
+          ./scripts/prove-field.ps1 -Exe .\onceover.exe
+          if ($LASTEXITCODE -ne 0) { throw "the field proof exited $LASTEXITCODE" }
+
+      # Which interface can see that a field holds a password. A guessed slot
+      # in a privacy feature is worse than no redaction, because it looks like
+      # it blurred, so this asks a real Win32 password box, a plain box, a
+      # button, and a password field inside Chromium, and fails unless a
+      # password field is recognisable as one in both places.
+      - name: a password field is private in both interfaces
+        shell: pwsh
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          go build -o onceover.exe ./cmd/onceover
+          if ($LASTEXITCODE -ne 0) { throw "build exited $LASTEXITCODE" }
+          ./scripts/prove-private.ps1 -Exe .\onceover.exe
+          if ($LASTEXITCODE -ne 0) { throw "the private proof exited $LASTEXITCODE" }
+
       # The window is a Win32 frame hosting WebView2. This proves it is created,
       # that the runtime initialises and that the page is navigated to - and it
       # fails the job when any of those stops being true.
@@ -497,6 +527,21 @@ jobs:
           $drawn = [regex]::Matches($log, 'crop: the window is at (-?\d+),(-?\d+) (\d+)x(\d+) as drawn') |
                    Select-Object -Last 1
           if (-not $drawn) { throw "the prove did not print the window's drawn rectangle" }
+
+          # The take's own left edge, checked against the pixels beside it: a
+          # window's border does not continue the wallpaper, so a region whose
+          # edge matches the column outside it is carrying a strip of the
+          # desktop into the take. Four columns is invisible in every
+          # screenshot of the clip and wrong in every clip.
+          $edge = Select-String -Path $proveLog -Pattern "crop: the take's left edge" | Select-Object -Last 1
+          if (-not $edge) { throw "the prove never said where the take's left edge came from" }
+          Write-Host $edge.Line
+          if ($edge.Line -match "is the desktop, not the window") {
+            throw "the take's left edge is the desktop, not the window: $($edge.Line)"
+          }
+          if ($edge.Line -match "starts at the screen's left edge") {
+            Write-Host "the take's left edge could not be checked: the window is maximised, so there is no column outside it"
+          }
           $dx = [int]$drawn.Groups[1].Value; $dy = [int]$drawn.Groups[2].Value
           $dw = [int]$drawn.Groups[3].Value; $dh = [int]$drawn.Groups[4].Value
           # Everything that reads a number out of the log or out of the clip is

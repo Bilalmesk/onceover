@@ -32,3 +32,38 @@ func Cut(title string, cut, drawn [4]int) string {
 	return fmt.Sprintf("crop: the task happened in %q; the take is %d,%d %dx%d (the window as drawn is %d,%d %dx%d)",
 		title, cut[0], cut[1], cut[2], cut[3], drawn[0], drawn[1], drawn[2], drawn[3])
 }
+
+// Edge is the take's own left edge, checked against the pixels beside it.
+//
+// A window's border does not continue the desktop behind it, so a region whose
+// edge matches the column outside it on most rows is carrying a strip of the
+// desktop into the take. The verdict is the numbers': desktop when the edge
+// matches the column beside it or a column of desktop elsewhere on the same
+// frame, the window's own when it matches neither. All three numbers are
+// printed either way, because the verdict has been wrong before on thin numbers
+// and a reader has to be able to see that for themselves.
+func Edge(region [4]int, percent, distinct, away int) string {
+	desktop := percent >= 90 || away >= 90
+	verdict := "the window's own"
+	if desktop {
+		verdict = "the desktop, not the window"
+	}
+	return fmt.Sprintf("crop: the take's left edge at x=%d is %s (the column outside it differs on %d%% of rows, the edge has %d colours, and it matches the desktop elsewhere on %d%% of rows; the window is at %d,%d %dx%d)",
+		region[0], verdict, 100-percent, distinct, away, region[0], region[1], region[2], region[3])
+}
+
+// EdgeNoOutside is the case a maximised window produces: its left edge is the
+// screen's left edge, so there is no column outside it to compare with. It says
+// so instead of passing, because a maximised window is the commonest state
+// there is and a silent pass there would make the check worthless exactly where
+// it is used most.
+func EdgeNoOutside(region [4]int) string {
+	return fmt.Sprintf("crop: the take starts at the screen's left edge (x=%d), so its left edge was not checked against a column outside it", region[0])
+}
+
+// EdgeUnknown is the same check when it could not be made at all. It says so
+// rather than printing nothing: a check that silently does not run is how a
+// strip of wallpaper survives a release.
+func EdgeUnknown(err error) string {
+	return fmt.Sprintf("crop: the take's left edge was not checked: %v", err)
+}

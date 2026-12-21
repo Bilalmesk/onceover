@@ -1105,6 +1105,56 @@ func WindowUnder(x, y int) (h uintptr, class, title string, pid uint32, image st
 	return h, classOf(h), titleOf(h), pid, imageName(pid)
 }
 
+// WindowAt is the window the system would give a click at that point to, and
+// nothing else about it: the low-level hook that asks has milliseconds to
+// return, so this is one call and no process lookups.
+func WindowAt(x, y int) uintptr {
+	packed := uintptr(uint64(uint32(x)) | uint64(uint32(y))<<32)
+	h, _, _ := procWindowFromPoint.Call(packed)
+	return h
+}
+
+// Owner is the window that owns this one: for a menu or a popup that is the
+// application's frame, for a dialog it is the window it was opened from. A menu
+// is the window a click on its items lands in, and it is gone the moment the
+// menu closes, so the owner is what a take can still be cut to.
+func Owner(h uintptr) uintptr {
+	const gaRootOwner = 3
+	r, _, _ := procGetAncestor.Call(h, gaRootOwner)
+	if r == 0 {
+		return 0
+	}
+	return r
+}
+
+// PidOf is the process a window belongs to. Handles are reused after a window
+// is destroyed, so a handle that still resolves is not proof that it is still
+// the same window; the process it belongs to is the cheap check that it is.
+func PidOf(h uintptr) uint32 {
+	var pid uint32
+	procGetWindowThreadPID.Call(h, uintptr(unsafe.Pointer(&pid)))
+	return pid
+}
+
+// TitleOf is a window's title, by handle. WindowUnder answers for the control a
+// click lands on, and a control usually has no title of its own, so the name of
+// the window that was cut to has to be asked of the window.
+func TitleOf(h uintptr) string { return titleOf(h) }
+
+var procGetAncestor = user32.NewProc("GetAncestor")
+
+// Root is the top-level window a handle belongs to. A click on a child control
+// reports the child's handle, and the window to cut a take to is the window the
+// control lives in, not the control.
+func Root(h uintptr) uintptr {
+	const gaRoot = 2
+	r, _, _ := procGetAncestor.Call(h, gaRoot)
+	if r == 0 {
+		return h
+	}
+	return r
+}
+
 // OurWindows lists the frame and the children it owns, so a log line can say
 // which handle the page actually is.
 func OurWindows() []string {
@@ -1509,33 +1559,6 @@ func InitCOMForAccessibility() {
 	procCoInitializeEx.Call(0, 2) // COINIT_APARTMENTTHREADED
 }
 
-// ControlAt asks the accessibility tree what control sits at a screen point and
-// where it says it is. This is the name a person reads on the button, reported
-// by the application itself - no pixels, no optical reader, nothing to install.
-func ControlAt(x, y int) (name string, rect [4]int, ok bool) {
-	packed := uintptr(uint64(uint32(x)) | uint64(uint32(y))<<32)
-	var acc unsafe.Pointer
-	child := msaaVariant{VT: 3} // VT_I4, CHILDID_SELF
-	if r, _, _ := procAccessibleFromPoint.Call(packed, uintptr(unsafe.Pointer(&acc)), uintptr(unsafe.Pointer(&child))); int32(r) < 0 || acc == nil {
-		return "", rect, false
-	}
-	a := &comPtr{p: acc}
-	defer a.release()
-
-	var bstr uintptr
-	if r := a.call(accName, uintptr(unsafe.Pointer(&child)), uintptr(unsafe.Pointer(&bstr))); int32(r) >= 0 && bstr != 0 {
-		// A menu item's name arrives with its shortcut column after a tab:
-		// "Search with Bing...	Ctrl+E". The label is the name; the shortcut is
-		// a separate column of the menu and not part of what was clicked. Taken
-		// off here, where the name is read, so every surface gets the clean one.
-		name = MenuLabel(strings.TrimSpace(utf16String((*uint16)(unsafe.Pointer(bstr)))))
-		procSysFreeString.Call(bstr)
-	}
-
-	var l, t, w, h int32
-	if r := a.call(accLocation, uintptr(unsafe.Pointer(&l)), uintptr(unsafe.Pointer(&t)),
-		uintptr(unsafe.Pointer(&w)), uintptr(unsafe.Pointer(&h)), uintptr(unsafe.Pointer(&child))); int32(r) >= 0 && w > 0 && h > 0 {
-		rect = [4]int{int(l), int(t), int(w), int(h)}
-	}
-	return name, rect, name != "" || rect != [4]int{}
-}
+// ControlAt is the older tree's answer for a point: the name the control gives
+// itself and where it says it is. It lives in access_windows.go with the newer
+// tree's answer, and the recorder asks for both at once.
