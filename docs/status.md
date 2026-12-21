@@ -158,3 +158,34 @@ midpoint as the video's own time for that moment, and moves every step back by
 the difference. A change under 25 out of 255 is not treated as a window switch,
 so motion inside a window does not become a fake offset, and a measurement
 outside -0.5 s to 2.5 s is discarded rather than applied.
+
+## The measurement of the clock, and what it can and cannot say yet
+
+The proof now measures whether the correction landed: `scripts/clipcheck.py
+--source` reads the take's own video, where the camera never moves, takes the
+box of the control the step used, finds the frame where the picture there
+changes, and compares it with the line the build printed for that step. The
+allowance is two frames.
+
+State as of 21 December, on the Windows proof take from run 50697186952:
+
+- three steps, three different change frames (2833, 3416 and 3541 ms), so the
+  boxes are measuring their own control and not a shared whole-frame signal;
+- step 1 landed 15 ms from its action with a 29 ms offset applied, which is the
+  first number from this pipeline worth believing;
+- steps 2 and 3 landed 89 ms and 590 ms away, and the reason is the take, not
+  the measurement: the clip's first two seconds were the previous window (the
+  runner's own console), so those boxes measured scrolling console text. The
+  frame-0 and card-mean checks caught that separately.
+
+Two things the check cannot yet say, both recorded rather than dropped:
+
+- **A step can land mid-zoom.** When the measurement moved from the clip to the
+  source, the clip-side onset check went away with it, and that was the only
+  thing that would have noticed a step whose moment falls while the camera is
+  moving. Nothing checks for it today.
+- **The trim's floor compares two clocks.** The clip's start is clamped with
+  `front`, which is an event time from the take's events, against a trim
+  expressed in source milliseconds. A capture that lags the events by a second
+  passes a floor that thinks it is being generous. The floor has to be the
+  focus event converted into the picture's clock before it is compared.
