@@ -160,7 +160,14 @@ func targetWindow(evs []model.Event) ([4]int, string, bool) {
 		if h == 0 || window.IsOurWindow(h) {
 			continue
 		}
-		hwnd, title, cx, cy = h, t, e.X, e.Y
+		// The title of the window that was cut to, not of the control the click
+		// landed on: a control has no title, and a log naming "" is a log that
+		// names nothing.
+		title = window.TitleOf(h)
+		if title == "" {
+			title = t
+		}
+		hwnd, cx, cy = h, e.X, e.Y
 		break
 	}
 	if hwnd == 0 {

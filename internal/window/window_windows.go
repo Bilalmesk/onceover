@@ -1105,6 +1105,11 @@ func WindowUnder(x, y int) (h uintptr, class, title string, pid uint32, image st
 	return h, classOf(h), titleOf(h), pid, imageName(pid)
 }
 
+// TitleOf is a window's title, by handle. WindowUnder answers for the control a
+// click lands on, and a control usually has no title of its own, so the name of
+// the window that was cut to has to be asked of the window.
+func TitleOf(h uintptr) string { return titleOf(h) }
+
 var procGetAncestor = user32.NewProc("GetAncestor")
 
 // Root is the top-level window a handle belongs to. A click on a child control
