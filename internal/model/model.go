@@ -117,6 +117,12 @@ type Take struct {
 	// guide cropped four pixels away from its own video.
 	Crop []int  `json:"crop,omitempty"`
 	App  string `json:"app,omitempty"`
+	// Stalls are the stretches where the capture returned the same frame over
+	// and over, as [from, to] in milliseconds from the take's start. A capture
+	// that stops seeing the screen change cannot be checked, and a clip made
+	// from it shows a still where something happened - so the take says where
+	// they were rather than leaving the still to be discovered in the video.
+	Stalls [][2]int64 `json:"stalls_ms,omitempty"`
 }
 
 // LoadEvents reads events.jsonl and returns them sorted by time.

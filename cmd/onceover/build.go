@@ -118,6 +118,22 @@ func buildTake(dir string, o buildOptions) (int, error) {
 		if n, why := withheldRuns(p.Events); n > 0 {
 			fmt.Printf("withheld: %d typing run(s) not recorded (%s)\n", n, why)
 		}
+		// A stretch where the capture handed back the same frame is not a quiet
+		// screen if something was being typed during it: it is a take whose
+		// picture does not show what happened, and the guide and the clip made
+		// from it will show a still. Say so beside the take rather than leaving
+		// it to be found in the video.
+		for _, st := range p.Take.Stalls {
+			said := ""
+			for _, e := range p.Events {
+				if e.Type == "type" && e.End > st[0] && e.T < st[1] {
+					said = fmt.Sprintf(", and a run of typing was going on through it (%.2fs to %.2fs)", float64(e.T-p.Take.Start)/1000, float64(e.End-p.Take.Start)/1000)
+					break
+				}
+			}
+			fmt.Printf("capture: the picture did not change for %.2fs from %.2fs%s\n",
+				float64(st[1]-st[0])/1000, float64(st[0])/1000, said)
+		}
 	}
 
 	// The capture has to be the size the take says it is. When a cut does not

@@ -26,6 +26,11 @@ type GDSession struct {
 	stop    chan struct{}
 	stopped chan struct{}
 	err     error
+	// lastHash is the frame just written, so a run of identical frames can be
+	// noticed as it happens rather than found later in the video.
+	lastHash uint64
+	sameFrom int64 // ms into the take where the current run of identical frames began, -1 when none
+	stalls   [][2]int64
 }
 
 // StartGD begins capturing. Stop finishes it.
@@ -55,7 +60,7 @@ func StartGD(o GDOptions) (*GDSession, error) {
 	s := &GDSession{
 		grabber: g, raw: raw, rawPath: rawPath, dir: o.Dir, fps: o.FPS,
 		start: time.Now(), take: take,
-		stop: make(chan struct{}), stopped: make(chan struct{}),
+		stop: make(chan struct{}), stopped: make(chan struct{}), sameFrom: -1,
 	}
 	go s.loop()
 	return s, nil
@@ -81,6 +86,7 @@ func (s *GDSession) loop() {
 				s.err = err
 				return
 			}
+			s.noteFrame(frame)
 			s.frames++
 		}
 		next := s.start.Add(time.Duration(float64(s.frames) / float64(s.fps) * float64(time.Second)))
@@ -90,6 +96,38 @@ func (s *GDSession) loop() {
 			time.Sleep(time.Millisecond)
 		}
 	}
+}
+
+// stallMs is how long the picture may stay identical before the take records
+// it. A caret blink is shorter than this; a screen that has stopped changing
+// while somebody types is longer.
+const stallMs = 750
+
+// noteFrame watches for the capture handing back the same frame over and over.
+//
+// It happens: a window that is not being composited, a session without a
+// visible desktop, or a BitBlt that returns the last composed surface. Nine
+// tenths of a second of still while eleven characters were typed is a clip
+// that shows a field filling in at the end, and no check can recover from it -
+// so the take records where it happened.
+func (s *GDSession) noteFrame(frame []byte) {
+	var h uint64 = 1469598103934665603
+	for _, b := range frame {
+		h ^= uint64(b)
+		h *= 1099511628211
+	}
+	at := int64(float64(s.frames) / float64(s.fps) * 1000)
+	if h == s.lastHash {
+		if s.sameFrom < 0 {
+			s.sameFrom = at
+		}
+		return
+	}
+	if s.sameFrom >= 0 && at-s.sameFrom >= stallMs {
+		s.stalls = append(s.stalls, [2]int64{s.sameFrom, at})
+	}
+	s.sameFrom = -1
+	s.lastHash = h
 }
 
 // Frames reports how many frames have been written so far.
@@ -114,6 +152,15 @@ func (s *GDSession) Stop() (*model.Take, error) {
 	}
 	_ = os.Remove(s.rawPath)
 	s.take.DurationM = int64(float64(s.frames) / float64(s.fps) * 1000)
+	// A run still open when the take stopped is a stall to the end of it.
+	if s.sameFrom >= 0 && s.take.DurationM-s.sameFrom >= stallMs {
+		s.stalls = append(s.stalls, [2]int64{s.sameFrom, s.take.DurationM})
+	}
+	s.take.Stalls = s.stalls
+	for _, st := range s.stalls {
+		fmt.Printf("capture: the screen did not change for %.2fs from %.2fs\n",
+			float64(st[1]-st[0])/1000, float64(st[0])/1000)
+	}
 	if err := writeTake(s.dir, s.take); err != nil {
 		return nil, err
 	}
