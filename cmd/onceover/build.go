@@ -165,18 +165,13 @@ func buildTake(dir string, o buildOptions) (int, error) {
 		}
 		off = measured
 	}
-	if off != 0 && !o.Quiet {
-		fmt.Printf("clock: the video is %.1fs behind the events; every step's moment moved back by that much\n", float64(off)/1000)
+	// Printed whether the build is quiet or not: the Windows proof builds
+	// quietly, and a number a check depends on cannot be silent. Quiet is for
+	// the window's own progress, not for the facts the proof is made of.
+	if off != 0 {
+		fmt.Printf("clock: the events are stamped %.1fs after the picture shows them; every step's moment moved back by that much\n", float64(off)/1000)
 	}
-	from := firstTaskMs(p) - float64(stepOpt.Open) - float64(off)
-	// The timeline starts where the clip does. Cutting the clip but not the
-	// timeline would leave the two disagreeing about which second is which.
-	if float64(front) > from {
-		from = float64(front)
-	}
-	if from < 0 {
-		from = 0
-	}
+	from := trimStart(firstTaskMs(p), float64(stepOpt.Open), float64(off), float64(front))
 	// The floor above is a moment in the events, and a window that has not been
 	// drawn yet is a black rectangle. On the Windows take the window had focus at
 	// 0.8 s and was still black at 1.0 s, so a clip starting at that floor opened
@@ -220,7 +215,7 @@ func buildTake(dir string, o buildOptions) (int, error) {
 		}
 	}
 	steps, err := guide.Derive(p, cam, tl, guide.Options{
-		OCR: !o.NoOCR, RTL: o.RTL, Title: o.Title, AppName: o.App,
+		OCR: !o.NoOCR, RTL: o.RTL, Title: o.Title, AppName: o.App, ClockMs: off,
 	})
 	if err != nil {
 		return 0, fmt.Errorf("guide: %w", err)
@@ -240,6 +235,16 @@ func buildTake(dir string, o buildOptions) (int, error) {
 		return 0, fmt.Errorf("steps: %w", err)
 	}
 	shots := stepcut.Build(shiftActions(stepActions(steps, p.Events), off), p.Take.Width, p.Take.Height, stepOpt)
+	// Where each step's moment lands in the source, printed whether the build
+	// is quiet or not: the proof reads these against the frames to check that
+	// the clock correction put the step on the action rather than near it.
+	for _, st := range steps {
+		if st.Out < 0 {
+			continue
+		}
+		fmt.Printf("clock: step %d sits at source %.0f ms (event %d, offset %d ms)\n",
+			st.N, tl.Src(st.Out), st.T, off)
+	}
 	if !o.Quiet && len(shots) > 0 {
 		held := 0
 		for _, sh := range shots {
@@ -248,13 +253,15 @@ func buildTake(dir string, o buildOptions) (int, error) {
 			}
 		}
 		fmt.Printf("video: %d steps, %d shots, begins at %.1fs\n", held, len(shots), float64(stepcut.Start(shots))/1000)
-		if front > 0 {
+		{
 			cut := front - stepcut.Start(shots)
 			if cut < 0 {
 				cut = 0
 			}
-			fmt.Printf("clip: the window is %q from %.1fs; %d ms before it was cut\n",
-				window, float64(front)/1000, cut)
+			if front > 0 {
+				fmt.Printf("clip: the window is %q from %.1fs; %d ms before it was cut\n",
+					window, float64(front)/1000, cut)
+			}
 		}
 	}
 
@@ -269,6 +276,16 @@ func buildTake(dir string, o buildOptions) (int, error) {
 		// to waste a quarter of the frame. A big window still gets 1080p.
 		ro.W, ro.H = clipSize(p.Take.Width, p.Take.Height)
 		ro.Shots, ro.StepTotal = shots, len(steps)
+		// Stretches where another window was in front, converted into the
+		// picture's clock the same way every other event time is.
+		// Only when the take knows which window it is about: with no name there
+		// is nothing to compare against, and masking on a guess would cover the
+		// task itself.
+		if window != "" {
+			for _, sp := range awaySpans(p.Events, window, int64(p.Take.Start)+int64(p.Take.DurationM)) {
+				ro.Away = append(ro.Away, [2]int64{sp[0] - off, sp[1] - off})
+			}
+		}
 		cx, cy, cw, ch := render.CardGeometry(p.Take.Width, p.Take.Height, ro.W, ro.H, 30)
 		// Printed whether the build is quiet or not. The run reads this line to
 		// check the clip against the take, and a fact a check depends on cannot
@@ -281,6 +298,16 @@ func buildTake(dir string, o buildOptions) (int, error) {
 		}
 		if !o.Quiet {
 			fmt.Printf("clip: %d frames, %.1fs\n", st.Frames, st.Seconds)
+		}
+		// A person is told what was covered rather than left to wonder why the
+		// window went blank: how many frames, and for how long.
+		if st.Masked > 0 {
+			per := 0.0
+			if st.Frames > 0 {
+				per = st.Seconds / float64(st.Frames)
+			}
+			fmt.Printf("masked: %d frames (%.1fs) where another window was in front\n",
+				st.Masked, float64(st.Masked)*per)
 		}
 		// A short loop of one step, for the place a video will not play: the top
 		// of a README, a ticket, a chat. Cut from the finished clip so the
@@ -388,7 +415,33 @@ func clipSize(vw, vh int) (int, int) {
 // knew it, the control's own rectangle to frame it by.
 // shiftActions moves every action back by the measured clock offset, so an
 // action stamped at the moment of the click is looked for at the frame the
-// click is actually on.
+// click is actually on. internal/clock measures the offset as event time minus
+// video time, so the frame showing an event stamped t is the one at t-off.
+// trimStart is where the clip begins, in the picture's own clock.
+//
+// Three of these numbers are event times - the first action and the moment the
+// take's window came to the front - and one is the offset that converts an
+// event time into a source time. Comparing the window's event time against a
+// trim in source milliseconds is what let a clip open on the previous window:
+// the floor was 1.2 s in the events' clock, the picture at 1.2 s was still the
+// console, and the comparison thought it had been generous. Every event time
+// becomes a source time before anything is compared.
+//
+// The timeline starts where the clip does. Cutting the clip but not the
+// timeline would leave the two disagreeing about which second is which.
+func trimStart(firstTask, open, off, front float64) float64 {
+	from := firstTask - open - off
+	if front > 0 {
+		if floor := front - off; floor > from {
+			from = floor
+		}
+	}
+	if from < 0 {
+		from = 0
+	}
+	return from
+}
+
 func shiftActions(acts []stepcut.Action, off int64) []stepcut.Action {
 	if off == 0 {
 		return acts

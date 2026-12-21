@@ -479,6 +479,11 @@ jobs:
           Copy-Item -Recurse $out "built-from-the-window" -Force
           Copy-Item (Join-Path $take.FullName "take.json") "built-from-the-window" -Force
           Copy-Item (Join-Path $take.FullName "events.jsonl") "built-from-the-window" -Force
+          # The source itself, not only five frames of it. The clip's opening
+          # came back as the previous window on a take whose own source shows
+          # the task window a second in, and that cannot be told apart from a
+          # trim bug by reasoning: it needs the file the clip was cut from.
+          Copy-Item (Join-Path $take.FullName "source.mp4") "built-from-the-window" -Force
           # Five frames of the source at fixed moments, so the clock question can
           # be answered by looking rather than by reasoning: if the source's own
           # 0s is not the window the take is about, the clip's time and the
@@ -551,7 +556,9 @@ jobs:
           python scripts/clipcheck.py --log $proveLog `
             --take (Join-Path $take.FullName "take.json") `
             --clip (Join-Path $out "clip.mp4") `
-            --shot (Join-Path $out "guide\shot-01.png")
+            --shot (Join-Path $out "guide\shot-01.png") `
+            --steps (Join-Path $out "steps.json") `
+            --source (Join-Path $take.FullName "source.mp4")
           if ($LASTEXITCODE -ne 0) {
             throw "the clip is not the take the log describes (clipcheck.py exited $LASTEXITCODE)"
           }

@@ -53,6 +53,14 @@ type Options struct {
 	Title   string
 	AppName string
 	OCR     bool
+	// ClockMs is the offset internal/clock measured: event time minus video
+	// time. The frame showing an event stamped t is therefore the one at source
+	// t-ClockMs, which is where a step's moment has to be looked up. Without it
+	// the steps are looked up at the uncorrected event time, the trim and the
+	// lookup cancel, and the correction does nothing - v0.1.6 shipped that, and
+	// the proof read the same source frame under a step's moment at every
+	// offset.
+	ClockMs int64
 }
 
 func (o *Options) defaults() {
@@ -146,7 +154,8 @@ func Derive(p *project.Project, cam *camera.Cam, tl *timeline.Map, o Options) ([
 			return nil, err
 		}
 
-		st := Step{N: i + 1, T: a.t, Shot: shot, Kind: a.kind, Click: [2]int{a.x, a.y}, Out: tl.Out(float64(a.t))}
+		st := Step{N: i + 1, T: a.t, Shot: shot, Kind: a.kind, Click: [2]int{a.x, a.y},
+			Out: tl.Out(float64(a.t) - float64(o.ClockMs))}
 
 		// Crop: a window around the control, at native resolution.
 		cw, ch := 1040, 560

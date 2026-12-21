@@ -17,13 +17,25 @@ What it checks, in the order a person would:
   5. nothing is drawn outside the card, sampled in the first, middle and last
      frame rather than judged from a contact sheet, and measured as what is
      outside the card rather than as the frame's average.
+  6. where the build put each step's moment, against where the take's own video
+     changes at that step's control - the source, not the clip, because the
+     clip's first change at a step is the zoom to the shot.
+
+Known hole, recorded rather than dropped: the clip-side check that used to
+measure step onsets went away when this moved to the source, and with it the
+only thing that would notice a step whose moment falls while the camera is
+moving. A step can be exactly on its action and still land mid-zoom; that is a
+design problem, not a timing one, and nothing checks for it today.
 """
 
 import argparse
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 
 MARGIN = 30  # the build's pad: render.CardGeometry's default
 
@@ -114,9 +126,175 @@ def yavg(args):
     return float(m[-1]) if m else None
 
 
-def card_mean(clip, card):
+def mean_luma(path, vf):
+    """Mean luma over everything the filter chain emits, exactly.
+
+    Every frame is scaled to a single grey pixel and the pixels are averaged
+    here, so the answer is the mean of what was asked for and nothing else.
+    The version this replaced read the *last* YAVG out of ffmpeg's log, which
+    is frame 1 when the graph emits two frames and the whole clip when it emits
+    a hundred: the same check meant two different things on two machines, and
+    the label said neither.
+    """
+    r = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-vf", vf,
+                        "-f", "rawvideo", "-"], capture_output=True)
+    out = r.stdout or b""
+    if not out:
+        return None
+    return sum(out) / len(out)
+
+
+def card_mean(clip, card, frame=None):
+    """Mean luma of the card: over the whole clip, or over one frame.
+
+    "The card" means every frame unless a frame is named - that is what the
+    name says, and a clip that goes wrong halfway is only caught by the whole
+    thing.
+    """
     cw, ch, cx, cy = card
-    return yavg([clip, "crop=%d:%d:%d:%d,signalstats,metadata=print:file=-" % (cw, ch, cx, cy)])
+    vf = "crop=%d:%d:%d:%d,scale=1:1,format=gray" % (cw, ch, cx, cy)
+    if frame is not None:
+        vf = "select=eq(n\\,%d),%s" % (frame, vf)
+    return mean_luma(clip, vf)
+
+
+def source_box(click, size, rect=None, pad=24):
+    """The box the source measurement looks at, clamped to the frame.
+
+    The action's own consequence appears at the control that was used, so the
+    take's own control rectangle is the box when it has one - a fixed box is
+    wide enough to include the next control along, which is how a step came
+    back with the frame its neighbour changed on. With no rectangle, a small
+    box around the point that was clicked.
+    """
+    fw, fh = size
+    if rect and len(rect) == 4 and rect[2] > 0 and rect[3] > 0:
+        x, y, w, h = int(rect[0]) - pad, int(rect[1]) - pad, int(rect[2]) + 2 * pad, int(rect[3]) + 2 * pad
+    else:
+        w, h = 160, 120
+        x, y = int(click[0]) - w // 2, int(click[1]) - h // 2
+    w, h = min(w, fw), min(h, fh)
+    x = max(0, min(x, max(0, fw - w)))
+    y = max(0, min(y, max(0, fh - h)))
+    return (w, h, x, y)
+
+
+def boxes_overlap(a, b):
+    """Whether two (w, h, x, y) boxes share any pixels."""
+    aw, ah, ax, ay = a
+    bw, bh, bx, by = b
+    return ax < bx + bw and bx < ax + aw and ay < by + bh and by < ay + ah
+
+
+def frame_changed(clip, card, threshold=40):
+    """How many pixels changed by more than a threshold, frame to frame.
+
+    A mean over the whole box cannot see text: a line of glyphs is a few hundred
+    pixels inside a quarter of a million, so it averages to 0.14 out of 255 while
+    a blinking caret averages to 0.55 - the caret looks like the bigger event and
+    the typing disappears. Counting pixels that actually changed does not care
+    how small the changed area is, only whether anything changed.
+    """
+    cw, ch, cx, cy = card
+    vf = "crop=%d:%d:%d:%d,format=gray" % (cw, ch, cx, cy)
+    r = subprocess.run(["ffmpeg", "-v", "error", "-i", clip, "-vf", vf,
+                        "-f", "rawvideo", "-"], capture_output=True)
+    buf = r.stdout or b""
+    n = cw * ch
+    frames = [buf[i * n:(i + 1) * n] for i in range(len(buf) // n)]
+    out = []
+    for i in range(len(frames) - 1):
+        a, b = frames[i], frames[i + 1]
+        out.append(sum(1 for p, q in zip(a, b) if abs(p - q) > threshold))
+    return out
+
+
+def frame_diffs(clip, card, size=32):
+    """How much the card's picture changes from one frame to the next.
+
+    The clock correction is open-loop: the build measures how far the video is
+    ahead of the picture, applies it, and nothing checks the result. This is the
+    closed loop - it reads the picture instead of the build's own claim. Each
+    frame is reduced to a 32x32 grey thumbnail of the card and compared with
+    the frame before it, so the answer is about what a person would see change
+    rather than about encoder noise.
+    """
+    cw, ch, cx, cy = card
+    vf = "crop=%d:%d:%d:%d,scale=%d:%d,format=gray" % (cw, ch, cx, cy, size, size)
+    r = subprocess.run(["ffmpeg", "-v", "error", "-i", clip, "-vf", vf,
+                        "-f", "rawvideo", "-"], capture_output=True)
+    buf = r.stdout or b""
+    n = size * size
+    frames = [buf[i * n:(i + 1) * n] for i in range(len(buf) // n)]
+    return [sum(abs(a - b) for a, b in zip(frames[i], frames[i + 1])) / float(n)
+            for i in range(len(frames) - 1)]
+
+
+def own_stretch(steps, i, margin_ms=60):
+    """The stretch of time this step owns, so its search cannot reach a neighbour.
+
+    Two steps 600 ms apart with a 600 ms window each can both see the same
+    change, and one of them will report the other's action as its own. The
+    window is bounded by the midpoints to the neighbouring steps' moments.
+    """
+    st = steps[i]
+    lo, hi = -1.0, -1.0
+    if i > 0 and steps[i - 1].get("t") is not None:
+        lo = (steps[i - 1]["t"] + st["t"]) / 2.0 + margin_ms
+    if i + 1 < len(steps) and steps[i + 1].get("t") is not None:
+        hi = (st["t"] + steps[i + 1]["t"]) / 2.0 - margin_ms
+    return lo, hi
+
+
+def onset(diffs, ms, fps, span_ms=900, quiet=6, lo_ms=None, hi_ms=None, floor_min=0.1):
+    """Where the step's action starts showing in the picture, in clip ms.
+
+    The frame whose change rises furthest above the frames just before it,
+    nearest the step's moment. The version before this one wanted the frames
+    before it to be flatly still, and that made the answer depend on how long
+    the clip's head was: a build with a longer head had something in the quiet
+    window, the real onset was skipped, and the check reported a change 800 ms
+    away from the one it meant. A rise is measured against its own neighbours,
+    so it does not care what the head looks like.
+
+    Returns (clip_ms, off_ms) or None when nothing changed.
+    """
+    half = int(span_ms * fps / 1000.0)
+    mid = int(ms * fps / 1000.0)
+    lo, hi = max(0, mid - half), min(len(diffs), mid + half)
+    if lo_ms is not None:
+        lo = max(lo, int(lo_ms * fps / 1000.0))
+    if hi_ms is not None:
+        hi = min(hi, int(hi_ms * fps / 1000.0))
+    if hi <= lo:
+        return None
+    # A threshold in absolute terms would be a number for one camera and one
+    # font size: typing a line of text into a field moves a thumbnail a
+    # hundredth as much as a window opening does. The floor comes from the
+    # window's own noise instead, so the answer is "this frame rose above what
+    # this picture does when nothing happens".
+    window = diffs[lo:hi] or [0.0]
+    # The floor is a fraction of the biggest change the window has in it, not an
+    # absolute number: an absolute floor either lets noise through (0.14 passed
+    # as an action) or hides a real change, and which one it does depends on the
+    # size of the box and the contrast of the picture. A change has to be a real
+    # fraction of what this window is capable of.
+    floor = max(floor_min, 0.05 * max(window))
+    # The earliest frame that rises above the floor, not the biggest: an
+    # action's onset is the first thing it changes, and the largest single
+    # change is as likely to be the fourth character of a word as its first.
+    best = None
+    for i in range(lo, hi):
+        before = diffs[max(0, i - quiet):i]
+        if not before:
+            continue
+        if diffs[i] - max(before) >= floor:
+            best = i
+            break
+    if best is None:
+        return None
+    at = best * 1000.0 / fps
+    return at, at - ms
 
 
 def outside_mean(clip, card, frame, size):
@@ -170,6 +348,34 @@ SELFTEST_CASES = [
 
 def selftest():
     bad = 0
+    # The card mean has to mean what its name says. A clip with a known-dark
+    # opening and a bright remainder must read bright over the whole clip and
+    # dark on frame 0; the version this replaced read frame 1 on CI and the
+    # whole clip locally, so it passed both ways and described neither.
+    if shutil.which("ffmpeg"):
+        d = tempfile.mkdtemp(prefix="clipcheck-")
+        try:
+            clip = os.path.join(d, "two.mp4")
+            subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi",
+                            "-i", "color=c=black:s=160x90:r=10:d=1",
+                            "-f", "lavfi", "-i", "color=c=white:s=160x90:r=10:d=2",
+                            "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0",
+                            "-pix_fmt", "yuv420p", clip], check=True)
+            whole = card_mean(clip, (160, 90, 0, 0))
+            first = card_mean(clip, (160, 90, 0, 0), frame=0)
+            # Between the two, not either one: a whole-clip mean of a one-second
+            # black and two-second white clip is 170, and a function that
+            # returned a single frame would give 0 or 255.
+            ok = (whole is not None and first is not None
+                  and 120 < whole < 220 and first < 20)
+            bad += 0 if ok else 1
+            print("%s %-46s %s" % ("ok  " if ok else "WRONG",
+                                   "the card mean is the whole clip, not a frame",
+                                   "whole %.1f, frame 0 %.1f" % (whole or -1, first if first is not None else -1)))
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+    else:
+        print("skip the card mean is the whole clip, not a frame   no ffmpeg")
     for name, text, want in SELFTEST_CASES:
         got = parse_log(text)
         ok = got == want
@@ -195,6 +401,56 @@ def selftest():
     bad += 0 if ok else 1
     print("%s %-46s %s" % ("ok  " if ok else "WRONG", "a take that disagrees with the cut fails",
                            [c[0] for c in checks if not c[1]]))
+    # The closed loop itself, on synthetic frames: a still clip that changes at
+    # 1600 ms. A step whose moment is 1604 is the same moment; one whose moment
+    # is 2260 is a third of a second away and has to be caught. Without the
+    # second case this check would pass on a measurement that never moved.
+    fps = 30.0
+    diffs = [0.2] * 120
+    for i in range(48, 52):
+        diffs[i] = 6.0
+    near = onset(diffs, 1604, fps)
+    far = onset(diffs, 2260, fps)
+    ok = (near is not None and abs(near[1]) <= 2 * 1000.0 / fps
+          and far is not None and abs(far[1]) > 2 * 1000.0 / fps)
+    bad += 0 if ok else 1
+    print("%s %-46s %s" % ("ok  " if ok else "WRONG", "a change at the step's moment passes, a late one fails",
+                           "near %s, far %s" % (None if near is None else round(near[1]),
+                                                None if far is None else round(far[1]))))
+    # And a clip where nothing ever changes cannot prove anything, so it is not
+    # allowed to look like a pass.
+    still = onset([0.1] * 120, 1000, fps)
+    bad += 0 if still is None else 1
+    print("%s %-46s %s" % ("ok  " if still is None else "WRONG", "a still clip measures nothing", still))
+
+    # And the boxes have to be boxes. A crop that is ignored, or a difference
+    # taken over the whole frame and then reported against a box, gives every
+    # step the same answer - which is how two steps 600 ms apart came back with
+    # the same change frame on a real take. Two halves of a picture that change
+    # a second apart have to be measured a second apart.
+    if shutil.which("ffmpeg"):
+        d = tempfile.mkdtemp(prefix="clipcheck-box-")
+        try:
+            clip = os.path.join(d, "halves.mp4")
+            subprocess.run(["ffmpeg", "-y", "-v", "error",
+                            "-f", "lavfi", "-i", "color=c=black:s=640x360:r=24:d=3",
+                            "-vf", "drawbox=enable='gte(t,1)':x=0:y=0:w=300:h=360:color=white:t=fill,"
+                                   "drawbox=enable='gte(t,2)':x=340:y=0:w=300:h=360:color=white:t=fill",
+                            "-pix_fmt", "yuv420p", clip], check=True)
+            left = onset(frame_diffs(clip, (300, 300, 10, 30)), 1000, 24.0)
+            right = onset(frame_diffs(clip, (300, 300, 340, 30)), 2000, 24.0)
+            ok = (left is not None and right is not None
+                  and abs(left[0] - 1000) <= 2 * 1000.0 / 24
+                  and abs(right[0] - 2000) <= 2 * 1000.0 / 24)
+            bad += 0 if ok else 1
+            print("%s %-46s %s" % ("ok  " if ok else "WRONG", "each box sees only its own half",
+                                   "left %s, right %s" % (None if left is None else round(left[0]),
+                                                          None if right is None else round(right[0]))))
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+    else:
+        print("skip each box sees only its own half                 no ffmpeg")
+
     print("%d wrong" % bad)
     return 0 if bad == 0 else 1
 
@@ -205,6 +461,8 @@ def main(argv):
     p.add_argument("--take", help="the take directory, for take.json")
     p.add_argument("--clip", help="the clip to check")
     p.add_argument("--shot", help="the take's own step picture, for the brightness comparison")
+    p.add_argument("--steps", help="the built steps.json, for whether each action lands where the build put it")
+    p.add_argument("--source", help="the take's own video, where the camera never moves")
     p.add_argument("--skip-surround", action="store_true")
     p.add_argument("--selftest", action="store_true")
     a = p.parse_args(argv)
@@ -235,7 +493,11 @@ def main(argv):
     for name, ok, detail in checks:
         say(name, ok, detail)
 
-    if parsed["card"] is None:
+    if parsed["card"] is None or card is None:
+        # A log without the crop line is a build that never said where the
+        # window was, and a check that cannot read the geometry has nothing to
+        # measure. It failed above; this stops here rather than crashing on the
+        # None that says so.
         print("\n%d check(s) failed" % len(failures), flush=True)
         return 1
     vw, vh = parsed["card"][0], parsed["card"][1]
@@ -263,6 +525,84 @@ def main(argv):
         say("the clip's card looks like the take's step picture",
             shot is not None and cm is not None and abs(cm - shot) <= 35,
             "card %.3f against the picture's %.3f" % (cm or -1, shot or -1))
+        # The opening is the frame that matters: a whole-clip average hides two
+        # seconds of the wrong window inside a minute of the right one, which is
+        # exactly how a clip that began on the runner's console passed this
+        # check. Frame 0 has to be the take too.
+        first = card_mean(a.clip, (card[0], card[1], card[2], card[3]), frame=0)
+        say("the clip's first frame is the take's window",
+            shot is not None and first is not None and abs(first - shot) <= 35,
+            "frame 0 card %.3f against the picture's %.3f" % (first if first is not None else -1, shot or -1))
+
+    # The closed loop. The build measures how far the events run ahead of the
+    # events, adds that to every step's moment and prints where each step then
+    # sits in the source. This reads the source instead of the build's claim:
+    # where does the picture around the click actually change, against where
+    # the build put the step. Two frames is the allowance.
+    #
+    # The source, not the clip, because the clip's camera moves: the first
+    # thing that changes in a finished clip is the zoom to the shot, which the
+    # design places before the step on purpose. Measuring that measures the
+    # camera and says nothing about the clock.
+    if a.source:
+        if not a.steps:
+            say("the source can be checked", False, "--source needs --steps to know the steps")
+        else:
+            with open(a.steps, encoding="utf-8", errors="replace") as f:
+                steps = json.load(f)
+            placed = {}
+            for m in re.finditer(r"clock: step (\d+) sits at source (-?\d+) ms", log):
+                placed[int(m.group(1))] = int(m.group(2))
+            sinfo, serr = probe(a.source)
+            if sinfo is None:
+                say("the source can be read", False, serr)
+            else:
+                sfps = (sinfo["frames"] / sinfo["seconds"]) if sinfo["seconds"] else 0.0
+                say("the source can be read", bool(sfps),
+                    "%sx%s, %d frames, %.1fs" % (sinfo["width"], sinfo["height"], sinfo["frames"], sinfo["seconds"]))
+                limit = 2 * 1000.0 / (sfps or 25)
+                measured = 0
+                seen = []
+                for si, st in enumerate(steps):
+                    n = st.get("n", 0)
+                    if n not in placed:
+                        say("step %d was placed by the build" % n, False, "the build printed no line for it")
+                        continue
+                    click = st.get("click") or [0, 0]
+                    box = source_box(click, (sinfo["width"], sinfo["height"]), st.get("control"))
+                    changed = frame_changed(a.source, box)
+                    lo_ms, hi_ms = own_stretch(steps, si)
+                    # Counts, so the floor is in pixels rather than grey levels:
+                    # a few hundred pixels is a line of text arriving.
+                    got = onset(changed, st.get("t", 0), sfps, span_ms=600, lo_ms=lo_ms, hi_ms=hi_ms,
+                                floor_min=80)
+                    if got is None:
+                        continue
+                    measured += 1
+                    at, off = got
+                    seen.append((n, box, at))
+                    say("step %d's moment sits on the action" % n,
+                        abs(at - placed[n]) <= limit,
+                        "the build put it at source %.0f ms, the picture changes at %.0f ms, off %+.0f ms (limit %.0f)"
+                        % (placed[n], at, at - placed[n], limit))
+                say("at least one step's action changed the picture", measured > 0,
+                    "%d of %d steps measured" % (measured, len(steps)))
+                # Two boxes that do not overlap cannot see the same local change.
+                # If they report the same frame, the crop is not being applied
+                # or the difference is being taken over the whole frame, and
+                # every number in this block is then a number about the whole
+                # picture wearing a box's name.
+                clash = None
+                for i in range(len(seen)):
+                    for j in range(i + 1, len(seen)):
+                        (bn, bb, bms), (cn, cb, cms) = seen[i], seen[j]
+                        if boxes_overlap(bb, cb):
+                            continue
+                        if abs(bms - cms) <= 1000.0 / (sfps or 25):
+                            clash = (bn, cn, bms)
+                say("no two disjoint boxes see the same change", clash is None,
+                    "boxes are local" if clash is None else
+                    "steps %d and %d both see the change at %.0f ms, so the box is not being applied" % clash)
 
     if not a.skip_surround:
         frames = sorted({0, info["frames"] // 2, max(info["frames"] - 1, 0)})

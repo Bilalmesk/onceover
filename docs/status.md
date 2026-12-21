@@ -136,17 +136,28 @@ produced a clip whose first 50 of 107 frames were the runner's own PowerShell
 console, because the clip started from arithmetic rather than from what was in
 front.
 
-**The middle is not enforced.** If a person switches to another window while
-recording - an inbox, a chat, a browser - and comes back, those frames are in
-the clip. The product's promise is that a clip is about the task, and this is a
-case where it is not.
+**A clip's picture is the frame the timeline asked for** (v0.1.10). It was not:
+the card's image was cached and reused while the camera was still, so the picture
+froze at the last frame before the camera moved and the clip opened on the window
+that had been gone for two seconds. The cache is gone, and the frame the renderer
+holds is now the one containing the moment it asked for rather than one before
+it. Found by the frame-0 check on two runs in a row, and proved on the same take:
+frame 0 reads 255 against the take's 231, where it read 32 before.
 
-The shape of the fix, when it is done: frames in which the take's window is not
-frontmost are masked or cut, using the same focus events the opening already
-uses, and the number of frames removed from the middle is printed next to the
-count removed from the start. Masking and cutting are different products - a cut
-joins two moments that were not adjacent, a mask shows that something was taken
-out - so the choice is a decision, not an implementation detail.
+**The middle is enforced by covering, not by cutting** (v0.1.9). The take's
+focus events give the stretches where its window was not in front, and those
+frames are covered with a flat surface while the step's caption stays on it. The
+build prints how many frames and how long: `masked: 36 frames (1.5s) where
+another window was in front`. Masking was chosen over cutting because every
+measurement in the product is in source milliseconds - cutting would invalidate
+the clock the steps, captions and zoom are placed on - and because a clip that
+jumps reads as a mistake rather than as an edit.
+
+Two things this does not cover, both known: the **guide's pictures** are not
+masked, so a step whose screenshot falls inside a covered stretch still shows
+what was on screen at that moment; and a **title that changes without a focus
+change** is only matched when the leading asterisk is the difference, so a window
+that renames itself some other way is treated as another window and covered.
 
 ## The video's clock and the events' clock are not the same clock
 
@@ -163,3 +174,38 @@ midpoint as the video's own time for that moment, and moves every step back by
 the difference. A change under 25 out of 255 is not treated as a window switch,
 so motion inside a window does not become a fake offset, and a measurement
 outside -0.5 s to 2.5 s is discarded rather than applied.
+
+## The measurement of the clock, and what it can and cannot say yet
+
+The proof now measures whether the correction landed: `scripts/clipcheck.py
+--source` reads the take's own video, where the camera never moves, takes the
+box of the control the step used, finds the frame where the picture there
+changes, and compares it with the line the build printed for that step. The
+allowance is two frames.
+
+State as of 21 December, on the Windows proof take from run 50697186952:
+
+- three steps, three different change frames (2833, 3416 and 3541 ms), so the
+  boxes are measuring their own control and not a shared whole-frame signal;
+- step 1 landed 15 ms from its action with a 29 ms offset applied, which is the
+  first number from this pipeline worth believing;
+- steps 2 and 3 landed 89 ms and 590 ms away, and the reason is the take, not
+  the measurement: the clip's first two seconds were the previous window (the
+  runner's own console), so those boxes measured scrolling console text. The
+  frame-0 and card-mean checks caught that separately.
+
+Two things the check cannot yet say, both recorded rather than dropped:
+
+- **A step can land mid-zoom.** When the measurement moved from the clip to the
+  source, the clip-side onset check went away with it, and that was the only
+  thing that would have noticed a step whose moment falls while the camera is
+  moving. Nothing checks for it today.
+- **The trim's floor compared two clocks, and now does not.** The clip's start
+  was clamped with `front`, an event time from the take's events, against a trim
+  expressed in source milliseconds. v0.1.8 converts it into the picture's clock
+  with the measured offset before comparing, and `TestTheTrimFloorIsInThePicturesClock`
+  pins that: an action at 3000 ms with a 200 ms offset and a window front at
+  2600 ms puts the floor at 2400 ms of video. That is what the unit test proves -
+  the comparison, not that a capture can no longer open on the previous window.
+  The take that showed it has not been reproduced, and the fix has not been seen
+  to prevent it in the field.

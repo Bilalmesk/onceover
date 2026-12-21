@@ -13,7 +13,7 @@ import (
 // a constant, so -X can stamp it: a linker flag on a constant is silently
 // ignored, which is how this app shipped a build that could not say which
 // build it was. The release tag is read from this same value.
-var version = "0.1.4"
+var version = "0.1.10"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -27,6 +27,8 @@ func main() {
 		cmdBuild(os.Args[2:])
 	case "ui":
 		cmdUI(os.Args[2:])
+	case "replay":
+		cmdReplay(os.Args[2:])
 	case "serve":
 		cmdServe(os.Args[2:])
 	case "selftest":
