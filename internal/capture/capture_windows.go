@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"unsafe"
+
+	"github.com/Bilalmesk/onceover/internal/window"
 )
 
 // Windows capture: BitBlt from the screen device context into a top-down DIB,
@@ -90,8 +92,17 @@ type screenGrabber struct {
 
 func openGrabber(region [4]int) (*screenGrabber, error) {
 	// Physical pixels, so the capture matches what the person sees on a
-	// scaled display.
+	// scaled display. The accessibility tree answers in the same space - screen
+	// pixels - and that is only true while this process is DPI aware, so the
+	// answer is checked rather than assumed: an unaware process would be handed
+	// scaled rectangles for a frame that is not scaled, and every control would
+	// be placed plausibly and wrong.
 	_, _, _ = procSetProcessDPIAware.Call()
+	if a, dpi, err := window.DPIAt(0, 0); err == nil {
+		if a == window.AwarenessUnaware {
+			return nil, fmt.Errorf("this process is not DPI aware (%s, monitor %d dpi): control rectangles and captured pixels would be in different spaces", a, dpi)
+		}
+	}
 
 	x, y := region[0], region[1]
 	w, h := region[2], region[3]

@@ -68,6 +68,7 @@ func cmdSelftest(args []string) {
 	ev := rec.Stop()
 
 	var sawClick, sawType, sawKey bool
+	withheld := ""
 	for _, e := range ev {
 		if e.Type == "key" {
 			sawKey = true
@@ -78,8 +79,16 @@ func cmdSelftest(args []string) {
 				sawClick = true
 			}
 		}
-		if e.Type == "type" && len(e.Text) > 0 {
-			sawType = true
+		if e.Type == "type" {
+			if len(e.Text) > 0 {
+				sawType = true
+			} else if e.Sens {
+				withheld = e.SensWhy
+			}
+			// The event itself, because "no text and not withheld" is the one
+			// state that looks like a broken hook and is not.
+			fmt.Printf("type event: %d characters, sensitive=%t reason=%q at %d,%d name=%q\n",
+				len(e.Text), e.Sens, e.SensWhy, e.X, e.Y, e.Name)
 		}
 	}
 	fmt.Printf("hooks: %d events: %s\n", len(ev), events.Describe(ev))
@@ -95,10 +104,16 @@ func cmdSelftest(args []string) {
 	if keys == 0 {
 		fail("the keyboard hook fired zero times - nothing is reaching it")
 	}
-	if !sawType {
+	// A run of typing is withheld when no control was named, and the bare
+	// desktop of a runner has no control under it. That is the rule working, not
+	// the hook failing: the event is there, with its reason, and no text.
+	if withheld != "" {
+		fmt.Printf("NOTE: the typed run was withheld (%s): nothing on this desktop is a control a person types into, and text with no control named is not recorded\n", withheld)
+	}
+	if !sawType && withheld == "" {
 		fmt.Println("NOTE: the keyboard hook delivered, but no character could be decoded in this session (ToUnicode). Typing will be recorded as key events here and as text on a desktop with a layout.")
 	}
-	if !sawKey && !sawType {
+	if !sawKey && !sawType && withheld == "" {
 		fail("the keyboard hook fired %d times but produced no event - the callback is running and dropping keys", keys)
 	}
 

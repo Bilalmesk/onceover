@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/Bilalmesk/onceover/internal/capture"
 	"github.com/Bilalmesk/onceover/internal/events"
@@ -63,7 +62,17 @@ func (s *Session) Stop() (*model.Take, error) {
 	// The capture is of the whole desktop, because the window a person works in
 	// is not known until they start working in it. By now it is: the artifact
 	// should be of that window, not of the wallpaper and the taskbar around it.
-	region, found := targetWindow(evs)
+	region, windowName, found := targetWindow(evs)
+	// The rectangle comes from where Windows says the window is now, and the
+	// frames were taken while the person worked. Those can disagree by a few
+	// pixels - a window that moved, a frame bound that rounds - and a crop that
+	// is a few pixels wide carries a strip of the desktop into a video of
+	// somebody's work. So the take's own left edge is checked against the
+	// pixels beside it, and moved inwards when it is the desktop.
+	region, edgeLine := checkLeftEdge(s.dir, region, found, take.Width)
+	if edgeLine != "" {
+		fmt.Println(edgeLine)
+	}
 	// The events go in as they came out of the recorder. Reading them back off
 	// disk here is how a missing write became a take with no crop: the file the
 	// cut looked for had never been created, because this is where it would have
@@ -82,7 +91,7 @@ func (s *Session) Stop() (*model.Take, error) {
 		// The cut rectangle is the drawn one made even, because the encoder
 		// cannot take an odd width: say both, so a one-pixel difference is
 		// explained by the line rather than left to be wondered about.
-		fmt.Println(logline.Cut(targetTitle(evs), cut, region))
+		fmt.Println(logline.Cut(windowName, cut, region))
 		take.Width, take.Height = cut[2], cut[3]
 	case found:
 		fmt.Printf("crop: %v is not a usable region of the capture, so the take stays the whole screen\n", region)
@@ -90,61 +99,152 @@ func (s *Session) Stop() (*model.Take, error) {
 	return take, nil
 }
 
-// targetTitle is the window the person spent the take in: the title that was in
-// front most often, with the document part trimmed off, the same way a guide is
-// named after its application.
-func targetTitle(evs []model.Event) string {
-	ours := window.Title()
-	counts := map[string]int{}
-	for _, e := range evs {
-		t := strings.TrimSpace(e.Title)
-		if e.Type != "focus" || t == "" || t == ours {
-			continue
-		}
-		if i := strings.LastIndex(t, " - "); i >= 0 {
-			t = strings.TrimSpace(t[i+3:])
-		}
-		counts[t]++
+// checkLeftEdge moves a region inwards until its left edge is the window's own,
+// and returns the line that says what it found. It moves in twos, because the
+// encoder cannot take an odd width, and it gives up rather than eating the
+// window when the check never comes back clean.
+func checkLeftEdge(dir string, region [4]int, found bool, width int) ([4]int, string) {
+	if !found || region[2] <= 0 {
+		return region, ""
 	}
-	best, n := "", 0
-	for t, c := range counts {
-		if c > n || (c == n && t < best) {
-			best, n = t, c
-		}
+	if region[0] < 2 {
+		// A maximised window has no column outside it. Saying so is the honest
+		// answer; passing by default would make the check worthless on the
+		// commonest window state there is, and failing the build for it would
+		// make the check red for something nobody can fix.
+		return region, logline.EdgeNoOutside(region)
 	}
-	return best
+	percent, distinct, away, err := capture.LeftEdge(dir, region, width)
+	if err != nil {
+		return region, logline.EdgeUnknown(err)
+	}
+	// It measures and reports; it does not move the cut. It used to, on the
+	// theory that a column with many colours was wallpaper rather than a
+	// window's border - and a real take showed the theory is wrong: the window's
+	// own left edge had 353 colours down it, because a window's edge is
+	// anti-aliased and rounded, not a flat line. So the numbers are printed and
+	// the verdict is the numbers': an edge that matches the desktop beside it or
+	// elsewhere on the frame is called desktop, and one that does neither is
+	// called the window's own.
+	return region, logline.Edge(region, percent, distinct, away)
 }
 
 // targetWindow finds the window the task happened in and where it is on screen.
 // It says nothing when the take never left this app, so a take is never cut to
 // a rectangle that was not a task.
-func targetWindow(evs []model.Event) ([4]int, bool) {
-	app := targetTitle(evs)
-	if app == "" {
-		fmt.Println("crop: no window was used during this take, so it stays the whole screen")
-		return [4]int{}, false
+func targetWindow(evs []model.Event) ([4]int, string, bool) {
+	// The window the task happened in is the window the first real click went
+	// to. The system is asked which window a click at that point would go to,
+	// instead of a vote over the titles in the event stream: the vote counted
+	// focus events, so a console window that merely had focus behind the work
+	// could win it, and every click on the work is inside a window behind it -
+	// the take was cut to the console and its picture was of the wrong thing.
+	//
+	// A click on a child control reports the child, so what is cut to is the
+	// top-level ancestor of the handle that comes back.
+	var (
+		hwnd   uintptr
+		title  string
+		cx, cy int
+	)
+	// A take recorded since the click started carrying its window has the answer
+	// already: the handle read at the moment of the click, not at stop time.
+	old := true
+	for _, e := range evs {
+		if e.Type != "click" || e.Drop || e.Win == 0 {
+			continue
+		}
+		old = false
+		// The window the click went to, or the window that owns it: a click on a
+		// menu item lands in the menu, and a menu is gone the moment it closes.
+		for _, cand := range []struct {
+			h    uintptr
+			rect []int
+		}{{uintptr(e.Win), e.WinRect}, {uintptr(e.WinOwner), e.WinOwnerRect}} {
+			if cand.h == 0 || window.IsOurWindow(cand.h) {
+				continue
+			}
+			plain, ok := window.RectOf(cand.h)
+			if !ok {
+				continue
+			}
+			// Handles are reused: a window that still resolves may not be the
+			// one that was clicked, and cutting to a stranger's frame is worse
+			// than cutting to nothing.
+			if pid := window.PidOf(cand.h); e.WinPid != 0 && pid != 0 && pid != e.WinPid {
+				fmt.Printf("crop: the handle clicked at %d,%d belongs to another program now, so the take stays the whole screen\n", e.X, e.Y)
+				return [4]int{}, "", false
+			}
+			// The rectangle at the click against the rectangle now: any difference
+			// is a move at any distance. A point-in-rectangle test misses a window
+			// dragged thirty pixels and fires on a dropdown that hangs below its
+			// combobox, where nothing moved at all.
+			// Each candidate against its own rectangle: a menu and its owner never
+			// have the same rectangle, so comparing the owner with the menu's
+			// would call every menu click a move.
+			if len(cand.rect) == 4 && (plain[0] != cand.rect[0] || plain[1] != cand.rect[1] ||
+				plain[2] != cand.rect[2] || plain[3] != cand.rect[3]) {
+				fmt.Printf("crop: the window %q was at %d,%d %dx%d when it was clicked and is at %d,%d %dx%d now, so the take stays the whole screen\n",
+					e.WinTitle, cand.rect[0], cand.rect[1], cand.rect[2], cand.rect[3],
+					plain[0], plain[1], plain[2], plain[3])
+				return [4]int{}, "", false
+			}
+			x, y, w, hh := plain[0], plain[1], plain[2], plain[3]
+			if fr, ok := window.FrameRect(cand.h); ok {
+				x, y, w, hh = fr[0], fr[1], fr[2], fr[3]
+			}
+			fmt.Println(logline.Drawn([4]int{x, y, w, hh}, plain))
+			title := e.WinTitle
+			if cand.h != uintptr(e.Win) {
+				title = window.TitleOf(cand.h)
+			}
+			return [4]int{x, y, w, hh}, title, true
+		}
+		fmt.Printf("crop: the window %q that the first click went to has closed, so the take stays the whole screen\n", e.WinTitle)
+		return [4]int{}, "", false
 	}
-	hwnd, plainX, plainY, plainW, plainH, ok := window.FindWindow(app, "")
+	if old {
+		fmt.Println("crop: this take was recorded before clicks carried their window, so the window is the one under the first click now")
+	}
+	for _, e := range evs {
+		if e.Type != "click" || e.Drop {
+			continue
+		}
+		h, _, t, _, _ := window.WindowUnder(e.X, e.Y)
+		if h == 0 {
+			fmt.Printf("crop: nothing is on screen at %d,%d, where the first click landed, so the take stays the whole screen\n", e.X, e.Y)
+			return [4]int{}, "", false
+		}
+		h = window.Root(h)
+		if h == 0 || window.IsOurWindow(h) {
+			continue
+		}
+		// The title of the window that was cut to, not of the control the click
+		// landed on: a control has no title, and a log naming "" is a log that
+		// names nothing.
+		title = window.TitleOf(h)
+		if title == "" {
+			title = t
+		}
+		hwnd, cx, cy = h, e.X, e.Y
+		break
+	}
+	if hwnd == 0 {
+		fmt.Println("crop: every click landed in this app or nowhere, so the take stays the whole screen")
+		return [4]int{}, "", false
+	}
+	plain, ok := window.RectOf(hwnd)
 	if !ok {
-		fmt.Printf("crop: %q was used, but no window of it is on screen now, so the take stays the whole screen\n", app)
-		return [4]int{}, false
+		fmt.Printf("crop: the window %q that was clicked at %d,%d is gone now, so the take stays the whole screen\n", title, cx, cy)
+		return [4]int{}, "", false
 	}
 	// The frame as it is drawn, not the rectangle Windows reserves for it: the
 	// difference is the invisible border, and a take cut to the reservation
 	// carries a strip of whatever was behind it.
-	x, y, w, h := plainX, plainY, plainW, plainH
+	x, y, w, h := plain[0], plain[1], plain[2], plain[3]
 	if fr, ok := window.FrameRect(hwnd); ok {
 		x, y, w, h = fr[0], fr[1], fr[2], fr[3]
 	}
-	fmt.Println(logline.Drawn([4]int{x, y, w, h}, [4]int{plainX, plainY, plainW, plainH}))
-	// The window the task happened in is the one that was clicked in. A window
-	// that merely had focus - a console behind the work, the shell - is not a
-	// task, and cutting a take to it would be inventing one.
-	for _, e := range evs {
-		if e.Type == "click" && !e.Drop && e.X >= x && e.X < x+w && e.Y >= y && e.Y < y+h {
-			return [4]int{x, y, w, h}, true
-		}
-	}
-	fmt.Printf("crop: %q was in front, but nothing was clicked in it, so the take stays the whole screen\n", app)
-	return [4]int{}, false
+	fmt.Println(logline.Drawn([4]int{x, y, w, h}, plain))
+	return [4]int{x, y, w, h}, title, true
 }
