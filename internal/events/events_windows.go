@@ -103,7 +103,7 @@ type Recorder struct {
 	typeX     int
 	typeY     int
 	lastMove  int64
-	lastWin   string
+	lastWin   uintptr // the window the last focus event was about, by handle
 	lastClick int64
 
 	// Counters, not events: proof the callback fired even when a key could not
@@ -305,10 +305,15 @@ func (r *Recorder) pollForeground() {
 				continue
 			}
 			title := syscall.UTF16ToString(buf[:n])
-			if title == "" || title == r.lastWin {
+			// A window is identified by its handle, not by its title. Comparing
+			// titles meant that an application renaming itself mid-task - Notepad
+			// adding the * that says the document is unsaved, after the first
+			// character was typed - counted as a different window: the run was
+			// flushed there and one step became two, "invoice" and " 4821".
+			if title == "" || h == r.lastWin {
 				continue
 			}
-			r.lastWin = title
+			r.lastWin = h
 			// A different window is a different field: the run of typing that
 			// ended here is not the run that starts there.
 			r.mu.Lock()
