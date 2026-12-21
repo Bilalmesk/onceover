@@ -570,7 +570,16 @@ def main(argv):
                         say("step %d was placed by the build" % n, False, "the build printed no line for it")
                         continue
                     click = st.get("click") or [0, 0]
-                    box = source_box(click, (sinfo["width"], sinfo["height"]), st.get("control"))
+                    # A click's consequence is usually not inside the control
+                    # that was clicked: a menu item 34x19 opens its menu below
+                    # itself, a button opens a dialog elsewhere. So a click is
+                    # measured over the whole window, and what keeps it honest
+                    # is the step's own stretch rather than a small box. Typing
+                    # lands where the field is, so a type step keeps its box.
+                    if st.get("kind") == "click":
+                        box = (sinfo["width"], sinfo["height"], 0, 0)
+                    else:
+                        box = source_box(click, (sinfo["width"], sinfo["height"]), st.get("control"))
                     changed = frame_changed(a.source, box)
                     lo_ms, hi_ms = own_stretch(steps, si)
                     # Counts, so the floor is in pixels rather than grey levels:
