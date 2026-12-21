@@ -410,7 +410,7 @@ def offset_verdict(results, build_off, stamped, limit):
         "app's own paint rather than one wrong number%s" % (low, spread, why)), 0.0
 
 
-def onset(diffs, ms, fps, span_ms=900, quiet=6, lo_ms=None, hi_ms=None, floor_min=0.1):
+def onset(diffs, ms, fps, span_ms=900, quiet=6, lo_ms=None, hi_ms=None, floor_min=0.1, floor_frac=0.05):
     """Where the step's action starts showing in the picture, in clip ms.
 
     The frame whose change rises furthest above the frames just before it,
@@ -443,7 +443,7 @@ def onset(diffs, ms, fps, span_ms=900, quiet=6, lo_ms=None, hi_ms=None, floor_mi
     # as an action) or hides a real change, and which one it does depends on the
     # size of the box and the contrast of the picture. A change has to be a real
     # fraction of what this window is capable of.
-    floor = max(floor_min, 0.05 * max(window))
+    floor = max(floor_min, floor_frac * max(window))
     # The earliest frame that rises above the floor, not the biggest: an
     # action's onset is the first thing it changes, and the largest single
     # change is as likely to be the fourth character of a word as its first.
@@ -938,8 +938,16 @@ def main(argv):
                     got = None
                     for _ in range(6):
                         if st.get("kind") == "click":
+                            # A click's consequence is a discrete thing appearing -
+                            # a menu, a dialog - so the frame that shows it is a
+                            # large fraction of what the window can do. Typing
+                            # ramps and needs the earliest crossing instead. With
+                            # the ramp's fraction, run 50804508509 measured step
+                            # 2 on a 0.4 repaint of the field 550 ms after the
+                            # typing ended, when the menu itself was a 2.6
+                            # change 22 ms before the click.
                             got = onset(adjacent, st.get("t", 0), sfps, span_ms=span, lo_ms=lo_ms,
-                                        hi_ms=hi_ms, floor_min=80)
+                                        hi_ms=hi_ms, floor_min=80, floor_frac=0.4)
                         else:
                             lasting = frame_changed(a.source, box, lag=TYPE_LAG + 1)
                             got = onset_typing(adjacent, lasting, st.get("t", 0), sfps, span_ms=span,
