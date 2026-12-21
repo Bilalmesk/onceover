@@ -1105,6 +1105,15 @@ func WindowUnder(x, y int) (h uintptr, class, title string, pid uint32, image st
 	return h, classOf(h), titleOf(h), pid, imageName(pid)
 }
 
+// WindowAt is the window the system would give a click at that point to, and
+// nothing else about it: the low-level hook that asks has milliseconds to
+// return, so this is one call and no process lookups.
+func WindowAt(x, y int) uintptr {
+	packed := uintptr(uint64(uint32(x)) | uint64(uint32(y))<<32)
+	h, _, _ := procWindowFromPoint.Call(packed)
+	return h
+}
+
 // TitleOf is a window's title, by handle. WindowUnder answers for the control a
 // click lands on, and a control usually has no title of its own, so the name of
 // the window that was cut to has to be asked of the window.

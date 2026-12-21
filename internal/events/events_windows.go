@@ -415,7 +415,16 @@ func mouseProc(nCode int32, wParam uintptr, lParam uintptr) uintptr {
 				r.flushTypingLocked()
 				r.mu.Unlock()
 				r.lastClick = now
-				id := r.add(model.Event{T: now, Type: "click", X: x, Y: y, Button: button})
+				// The window this click went to, read now rather than at stop
+				// time: a popup that has closed, a window that moved or a click
+				// on the taskbar all make the later question a different one.
+				win := window.Root(window.WindowAt(int(ms.Pt.X), int(ms.Pt.Y)))
+				winTitle := ""
+				if win != 0 {
+					winTitle = window.TitleOf(win)
+				}
+				id := r.add(model.Event{T: now, Type: "click", X: x, Y: y, Button: button,
+					Win: int64(win), WinTitle: winTitle})
 				r.askName(id, int(ms.Pt.X), int(ms.Pt.Y))
 			case wmMouseWheel:
 				delta := int(int16(ms.MouseData >> 16))

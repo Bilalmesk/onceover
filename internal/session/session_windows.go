@@ -147,6 +147,25 @@ func targetWindow(evs []model.Event) ([4]int, string, bool) {
 		title  string
 		cx, cy int
 	)
+	// A take recorded since the click started carrying its window has the answer
+	// already: the handle read at the moment of the click, not at stop time.
+	for _, e := range evs {
+		if e.Type != "click" || e.Drop || e.Win == 0 {
+			continue
+		}
+		h := uintptr(e.Win)
+		title := e.WinTitle
+		if plain, ok := window.RectOf(h); ok {
+			x, y, w, hh := plain[0], plain[1], plain[2], plain[3]
+			if fr, ok := window.FrameRect(h); ok {
+				x, y, w, hh = fr[0], fr[1], fr[2], fr[3]
+			}
+			fmt.Println(logline.Drawn([4]int{x, y, w, hh}, plain))
+			return [4]int{x, y, w, hh}, title, true
+		}
+		fmt.Printf("crop: the window %q that the first click went to has closed, so the take stays the whole screen\n", title)
+		return [4]int{}, "", false
+	}
 	for _, e := range evs {
 		if e.Type != "click" || e.Drop {
 			continue

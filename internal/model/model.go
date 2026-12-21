@@ -58,9 +58,18 @@ type Event struct {
 	// recorder's own window, which is the operator stopping the take rather
 	// than a step in it. It is decided when the click happens, where the window
 	// under the point is the real one, and applied when the take is cut.
-	Drop bool   `json:"drop,omitempty"`
-	Name string `json:"name,omitempty"`
-	Rect []int  `json:"rect,omitempty"`
+	Drop bool `json:"drop,omitempty"`
+	// Win is the top-level window the click went to, and WinTitle its title, both
+	// read at the moment of the click. Asking the desktop at stop time answers
+	// what is under that point then: a window that moved, a window that closed,
+	// or a popup that has since gone all give the wrong answer, and a click on a
+	// menu or the taskbar would decide what the whole take is cut to. The handle
+	// is only meaningful to the process that recorded the take, which is where
+	// the take is cut.
+	Win      int64  `json:"win,omitempty"`
+	WinTitle string `json:"win_title,omitempty"`
+	Name     string `json:"name,omitempty"`
+	Rect     []int  `json:"rect,omitempty"`
 	// ID is the event's own identity inside one take. It is written to
 	// events.jsonl, so rebuilding that take reads the same IDs back and an edit
 	// keyed by ID still finds its event; a new recording of the same task is a
