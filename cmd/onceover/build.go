@@ -157,20 +157,32 @@ func buildTake(dir string, o buildOptions) (int, error) {
 	// nothing. So it stops the build. The legitimate "nothing to measure" case
 	// is different and is handled inside Measure, which returns no error when
 	// there is simply no window change to find.
+	//
+	// The offset is measured at the first glyph of typing, not at the window
+	// switch. The foreground-change event is stamped after the window has been
+	// drawn - 76 and 277 ms late on two Windows takes - while every action
+	// event on those takes agrees with the picture within a frame. Measuring at
+	// the switch measured the notification, and every step was placed that much
+	// early. A take with no typing cannot measure it and says so; the clip
+	// check bounds it from the clicks instead, and a wrong zero there fails the
+	// run rather than passing quietly.
 	var off int64
-	if front > 0 {
-		measured, cerr := clock.Measure(p.Source(), front)
+	offWhy := "no typing in this take to measure it from"
+	if start, field, ok := typingStart(p.Events); ok && p.Source() != "" {
+		measured, found, cerr := clock.FromTyping(p.Source(), start, p.Take.FPS, field)
 		if cerr != nil {
 			return 0, fmt.Errorf("clock: %w", cerr)
 		}
-		off = measured
+		if found {
+			off = measured
+			offWhy = "measured at the first glyph of typing"
+		}
 	}
-	// Printed whether the build is quiet or not: the Windows proof builds
-	// quietly, and a number a check depends on cannot be silent. Quiet is for
-	// the window's own progress, not for the facts the proof is made of.
-	if off != 0 {
-		fmt.Printf("clock: the events are stamped %.1fs after the picture shows them; every step's moment moved back by that much\n", float64(off)/1000)
-	}
+	// Printed whether the build is quiet or not, and printed when it is zero:
+	// the Windows proof builds quietly, and a number a check depends on cannot
+	// be silent. Quiet is for the window's own progress, not for the facts the
+	// proof is made of.
+	fmt.Printf("clock: the offset is %d ms (%s)\n", off, offWhy)
 	from := trimStart(firstTaskMs(p), float64(stepOpt.Open), float64(off), float64(front))
 	// The floor above is a moment in the events, and a window that has not been
 	// drawn yet is a black rectangle. On the Windows take the window had focus at
@@ -413,6 +425,27 @@ func clipSize(vw, vh int) (int, int) {
 // stepActions is what the video needs to know about each step: when it starts,
 // when the action ends, where the pointer was and, when the accessibility tree
 // knew it, the control's own rectangle to frame it by.
+// typingStart is the moment the first run of typing began, and the field it
+// went into, from a take that stamps where its runs began.
+//
+// A take recorded before that fix puts a type event's T at the last keystroke
+// and carries no End, and its T is not a moment the picture can be measured
+// against: the glyph is long gone by then. Those takes measure nothing, which
+// is why this returns false rather than guessing.
+func typingStart(events []model.Event) (int64, []int, bool) {
+	for _, e := range events {
+		if e.Type != "type" || e.End == 0 {
+			continue
+		}
+		start := e.T
+		if e.Start != 0 {
+			start = e.Start
+		}
+		return start, e.Field, true
+	}
+	return 0, nil, false
+}
+
 // shiftActions moves every action back by the measured clock offset, so an
 // action stamped at the moment of the click is looked for at the frame the
 // click is actually on. internal/clock measures the offset as event time minus
