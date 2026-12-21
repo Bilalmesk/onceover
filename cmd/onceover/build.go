@@ -464,7 +464,13 @@ func shiftActions(acts []stepcut.Action, off int64) []stepcut.Action {
 func stepActions(steps []guide.Step, evs []model.Event) []stepcut.Action {
 	out := make([]stepcut.Action, 0, len(steps))
 	for i, st := range steps {
+		// A typing step lasts as long as the typing did. T is where the run
+		// began, so holding only 120 ms past it pulls the camera back in the
+		// middle of the word.
 		end := st.T + 120
+		if st.End > st.T {
+			end = st.End + 120
+		}
 		next := st.T + 4000
 		if i+1 < len(steps) {
 			next = steps[i+1].T
