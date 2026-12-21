@@ -37,7 +37,8 @@ func TestAWithheldRunWithoutAFieldHidesTheWholeFrameFromItsStart(t *testing.T) {
 // A run with a field blurs that field and nothing else.
 func TestARunWithAFieldBlursTheField(t *testing.T) {
 	evs := []model.Event{
-		{Type: "type", T: 5000, Start: 2000, Sens: true, SensWhy: "password", Field: []int{10, 20, 100, 30}},
+		{Type: "type", T: 2000, Start: 2000, Sens: true, SensWhy: "password", Field: []int{10, 20, 100, 30}},
+		{Type: "key", T: 2600, Key: "Enter"},
 	}
 	spans := Spans(evs)
 	if len(spans) != 1 || spans[0].Whole {
@@ -48,8 +49,25 @@ func TestARunWithAFieldBlursTheField(t *testing.T) {
 	}
 	// A password field masks its own value once the typing stops, so the blur
 	// covers the run and a beat after it, not the rest of the video.
-	if spans[0].End != 6500 {
-		t.Fatalf("the password span ends at %.0f, wanted 1500ms after the last keystroke", spans[0].End)
+	if spans[0].End != 3500 {
+		t.Fatalf("the password span ends at %.0f, wanted 1500ms after the run began", spans[0].End)
+	}
+}
+
+// The run's end is not in the file any more, so a run longer than the beat is
+// covered to the next thing that happened rather than to its own start plus a
+// fixed 1.5 s, which would have left the end of a slow password showing.
+func TestASlowPasswordRunIsCoveredToTheNextEvent(t *testing.T) {
+	evs := []model.Event{
+		{Type: "type", T: 2000, Start: 2000, Sens: true, SensWhy: "password", Field: []int{10, 20, 100, 30}},
+		{Type: "key", T: 5200, Key: "Enter"},
+	}
+	spans := Spans(evs)
+	if len(spans) != 1 {
+		t.Fatalf("%d spans, want one", len(spans))
+	}
+	if spans[0].End != 5200 {
+		t.Fatalf("a slow run's span ends at %.0f, wanted the next event at 5200", spans[0].End)
 	}
 }
 

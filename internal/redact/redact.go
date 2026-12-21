@@ -38,9 +38,10 @@ func Spans(evs []model.Event) []Span {
 			// a video cannot be taken back.
 			whole = true
 		}
-		// The span begins when the run began, not at its last keystroke: T is
-		// the last key, and a blur that starts there leaves every frame of the
-		// typing itself showing what was typed.
+		// The span begins when the run began. T is that moment in a take
+		// recorded since the stamp was fixed, and Start is it in one recorded
+		// before that, where T was the last keystroke and a blur starting there
+		// left every frame of the typing itself showing what was typed.
 		start := e.T
 		if e.Start != 0 && e.Start < start {
 			start = e.Start
@@ -52,8 +53,15 @@ func Spans(evs []model.Event) []Span {
 		case "password":
 			// The application masks the value itself once the typing stops, so
 			// only the frames where the keystrokes are visible need covering:
-			// the run, and a beat after it.
-			end = float64(e.T) + 1500
+			// the run, and a beat after it. The run's end is not in the file -
+			// T is its first keystroke - so the beat is counted from where it
+			// began, and stretched to the next thing that happened, which is
+			// never before the last keystroke and is where the field stops
+			// being typed into.
+			end = float64(start) + 1500
+			if i+1 < len(evs) && float64(evs[i+1].T) > end {
+				end = float64(evs[i+1].T)
+			}
 		default:
 			// "no-control", "no-answer" and anything unstated: where the text
 			// went is unknown, and if it went somewhere visible it stays

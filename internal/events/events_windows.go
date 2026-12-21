@@ -273,7 +273,11 @@ func (r *Recorder) flushTypingLocked() {
 	r.typing = r.typing[:0]
 	id := r.typeID
 	r.typeID = 0
-	e := model.Event{T: r.typeAt, Start: r.typeStart, Type: "type", X: r.typeX, Y: r.typeY, Text: text, ID: id}
+	// T is when the run began, which is when the step happened; typeAt is the
+	// last keystroke and is only what the idle flush reads. The two were one
+	// field, and the last keystroke won, so every type step sat the length of
+	// its run - about 300 ms for twelve characters - after its own first key.
+	e := model.Event{T: r.typeStart, Start: r.typeStart, Type: "type", X: r.typeX, Y: r.typeY, Text: text, ID: id}
 	if a, ok := r.answers[id]; ok {
 		r.applyTreeAnswer(&e, a)
 		r.answered[id] = true
