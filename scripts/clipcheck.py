@@ -382,6 +382,46 @@ SELFTEST_CASES = [
 ]
 
 
+def stamps_typing_start(take_path):
+    """Does this take say where its typing began, or only where it ended?
+
+    A type event written by the current build carries "start" and "end": T is
+    the first keystroke and End is the last. A take recorded before that fix
+    carries neither, and its T is the last keystroke, so the picture has
+    already changed by the moment the step claims. That difference is the only
+    thing that decides whether a type step that cannot be measured is a known
+    limit of an old take or a defect in this one.
+
+    True when the take's events carry either field, False when it has type
+    events and none of them does, None when the events cannot be read - which
+    is not a licence to assume either answer.
+    """
+    if not take_path:
+        return None
+    ev = os.path.join(os.path.dirname(os.path.abspath(take_path)), "events.jsonl")
+    if not os.path.exists(ev):
+        return None
+    saw_type = False
+    try:
+        with open(ev, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if e.get("type") != "type":
+                    continue
+                saw_type = True
+                if e.get("start") or e.get("end"):
+                    return True
+    except OSError:
+        return None
+    return False if saw_type else None
+
+
 def selftest():
     bad = 0
     # The card mean has to mean what its name says. A clip with a known-dark
@@ -487,6 +527,36 @@ def selftest():
     else:
         print("skip each box sees only its own half                 no ffmpeg")
 
+    # The take says which build recorded it, and the verdict for a type step
+    # that cannot be measured turns on it. A classifier that always answered
+    # the same way would excuse a defect on a fixed build or fail a known limit
+    # on an old take, and both read as a green check.
+    d = tempfile.mkdtemp(prefix="clipcheck-stamp-")
+    try:
+        cases = [
+            ("a take whose type events carry the start", [{"t": 1000, "type": "type", "end": 1400}], True),
+            ("a take recorded before the stamp fix", [{"t": 1400, "type": "type"}], False),
+            ("a take with no type event at all", [{"t": 1000, "type": "click"}], None),
+            ("a take whose events cannot be read", None, None),
+        ]
+        got = []
+        for label, events, want in cases:
+            sub = tempfile.mkdtemp(dir=d)
+            take = os.path.join(sub, "take.json")
+            with open(take, "w", encoding="utf-8") as f:
+                f.write("{}")
+            if events is not None:
+                with open(os.path.join(sub, "events.jsonl"), "w", encoding="utf-8") as f:
+                    for e in events:
+                        f.write(json.dumps(e) + "\n")
+            got.append((label, stamps_typing_start(take), want))
+        ok = all(g == w for _, g, w in got)
+        bad += 0 if ok else 1
+        print("%s %-46s %s" % ("ok  " if ok else "WRONG", "the take says which build recorded it",
+                               ", ".join("%s %s" % (g, "want %s" % w if g != w else "") for _, g, w in got)))
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
     print("%d wrong" % bad)
     return 0 if bad == 0 else 1
 
@@ -511,6 +581,13 @@ def main(argv):
         print("%s %-52s %s" % ("ok  " if ok else "FAIL", name, detail), flush=True)
         if not ok:
             failures.append(name)
+
+    # A note is a printed fact that does not decide the verdict. It exists for
+    # one case: a step that cannot be measured on a take whose own events say
+    # why. A note is never a silent pass - the aggregate line below counts it
+    # and names it, and the same skip on a take that does not say why is a FAIL.
+    def note(name, detail):
+        print("%s %-52s %s" % ("note", name, detail), flush=True)
 
     log = ""
     if a.log:
@@ -606,6 +683,19 @@ def main(argv):
                 seen = []
                 skipped = []
                 late = []
+                # Asked once, of the take's own events, and printed every run:
+                # whether a type step's moment is where the run began.
+                stamped = stamps_typing_start(a.take)
+                if stamped is True:
+                    note("the take says where its typing began",
+                         "its type events carry start and end, so a type step's moment is the first keystroke")
+                elif stamped is False:
+                    note("the take says where its typing began",
+                         "it does not: it was recorded before the type stamp fix, so a type step's "
+                         "moment is the last keystroke and cannot be measured")
+                else:
+                    note("the take says where its typing began",
+                         "it cannot be read: no events.jsonl beside %s" % (a.take or "no --take"))
                 for si, st in enumerate(steps):
                     n = st.get("n", 0)
                     if n not in placed:
@@ -646,17 +736,36 @@ def main(argv):
                         got = onset_sustained(changed, st.get("t", 0), sfps, span_ms=span,
                                               lo_ms=lo_ms, hi_ms=hi_ms, floor_min=80)
                     if got is None:
-                        # A step that could not be measured is not a pass. Say
-                        # which one and why, and let the aggregate below decide
-                        # whether that is acceptable - a run that quietly drops
-                        # steps and stays green is measuring less and calling it
-                        # success.
+                        # A step that could not be measured is not a pass, and
+                        # the two lines that judge it say the same thing. The
+                        # only skip this check excuses is a type step on a take
+                        # whose events carry no start stamp: there the moment
+                        # really is the last keystroke, the picture really has
+                        # changed before it, and no measurement of that step is
+                        # possible. That is a note, and the aggregate line
+                        # counts it and names it. Every other skip - including
+                        # a type step on a take that does stamp its start -
+                        # fails here and in the aggregate.
                         reason = "no change big enough in its own stretch"
+                        excused = False
                         if st.get("kind") == "type":
-                            reason = ("a type step's moment is stamped at the end of its typing run, "
-                                      "so the picture changes before the moment it claims")
-                        skipped.append((n, reason))
-                        say("step %d could not be measured" % n, False, reason)
+                            if stamped is True:
+                                reason = ("a type step on a take that stamps the start of its run "
+                                          "could not be measured: the fix is in this take, so this is a "
+                                          "defect rather than a known limit")
+                            elif stamped is False:
+                                reason = ("this take was recorded before the type stamp fix, so the "
+                                          "step's moment is the last keystroke and the picture changes "
+                                          "before it")
+                                excused = True
+                            else:
+                                reason = ("a type step could not be measured and this take's events "
+                                          "cannot say whether its moment is the start or the end of the run")
+                        skipped.append((n, reason, excused))
+                        if excused:
+                            note("step %d is not measured" % n, reason)
+                        else:
+                            say("step %d could not be measured" % n, False, reason)
                         continue
                     measured += 1
                     at, off = got
@@ -682,19 +791,25 @@ def main(argv):
                         "the build put it at source %.0f ms, the picture changes at %.0f ms, off %+.0f ms (limit %.0f)"
                         % (placed[n], at, gap, limit))
                 # Every step measured, or a printed reason for each one that was
-                # not. A skipped step is never silently a pass.
-                known = [n for n, why in skipped if "stamped at the end" in why]
-                unknown = [(n, why) for n, why in skipped if "stamped at the end" not in why]
+                # not. This line owns the verdict, and it agrees with the
+                # per-step lines: a skip that was a FAIL there is an unexplained
+                # skip here, and a skip that was a note there is counted as
+                # excused here. Nothing is ever silently a pass.
+                excused = [n for n, why, ex in skipped if ex]
+                unknown = [(n, why) for n, why, ex in skipped if not ex]
                 # A run that passes with two late-consequence steps has to read
                 # differently from one that passes with none, and the lateness
                 # stays visible as a number rather than becoming a tolerance
                 # nobody can see.
                 say("every step was measured, or its reason is on this run",
                     measured + len(skipped) == len(steps) and not unknown,
-                    "%d of %d measured, %d late-consequence%s, %d skipped for the type-stamp reason, %d unexplained%s"
+                    "%d of %d measured, %d late-consequence%s, %d skipped on a take recorded before "
+                    "the type stamp fix%s, %d unexplained%s"
                     % (measured, len(steps), len(late),
                        "" if not late else " (" + ", ".join("step %d +%d ms" % (n, ms) for n, ms in late) + ")",
-                       len(known), len(unknown),
+                       len(excused),
+                       "" if not excused else " (" + ", ".join("step %d" % n for n in excused) + ")",
+                       len(unknown),
                        "" if not unknown else ": " + ", ".join("step %d" % n for n, _ in unknown)))
                 # Two boxes that do not overlap cannot see the same local change.
                 # If they report the same frame, the crop is not being applied
