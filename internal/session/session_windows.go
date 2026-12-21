@@ -159,32 +159,52 @@ func targetTitle(evs []model.Event) string {
 // It says nothing when the take never left this app, so a take is never cut to
 // a rectangle that was not a task.
 func targetWindow(evs []model.Event) ([4]int, bool) {
-	app := targetTitle(evs)
-	if app == "" {
-		fmt.Println("crop: no window was used during this take, so it stays the whole screen")
+	// The window the task happened in is the window the first real click went
+	// to. The system is asked which window a click at that point would go to,
+	// instead of a vote over the titles in the event stream: the vote counted
+	// focus events, so a console window that merely had focus behind the work
+	// could win it, and every click on the work is inside a window behind it -
+	// the take was cut to the console and its picture was of the wrong thing.
+	//
+	// A click on a child control reports the child, so what is cut to is the
+	// top-level ancestor of the handle that comes back.
+	var (
+		hwnd   uintptr
+		title  string
+		cx, cy int
+	)
+	for _, e := range evs {
+		if e.Type != "click" || e.Drop {
+			continue
+		}
+		h, _, t, _, _ := window.WindowUnder(e.X, e.Y)
+		if h == 0 {
+			fmt.Printf("crop: nothing is on screen at %d,%d, where the first click landed, so the take stays the whole screen\n", e.X, e.Y)
+			return [4]int{}, false
+		}
+		h = window.Root(h)
+		if h == 0 || window.IsOurWindow(h) {
+			continue
+		}
+		hwnd, title, cx, cy = h, t, e.X, e.Y
+		break
+	}
+	if hwnd == 0 {
+		fmt.Println("crop: every click landed in this app or nowhere, so the take stays the whole screen")
 		return [4]int{}, false
 	}
-	hwnd, plainX, plainY, plainW, plainH, ok := window.FindWindow(app, "")
+	plain, ok := window.RectOf(hwnd)
 	if !ok {
-		fmt.Printf("crop: %q was used, but no window of it is on screen now, so the take stays the whole screen\n", app)
+		fmt.Printf("crop: the window %q that was clicked at %d,%d is gone now, so the take stays the whole screen\n", title, cx, cy)
 		return [4]int{}, false
 	}
 	// The frame as it is drawn, not the rectangle Windows reserves for it: the
 	// difference is the invisible border, and a take cut to the reservation
 	// carries a strip of whatever was behind it.
-	x, y, w, h := plainX, plainY, plainW, plainH
+	x, y, w, h := plain[0], plain[1], plain[2], plain[3]
 	if fr, ok := window.FrameRect(hwnd); ok {
 		x, y, w, h = fr[0], fr[1], fr[2], fr[3]
 	}
-	fmt.Println(logline.Drawn([4]int{x, y, w, h}, [4]int{plainX, plainY, plainW, plainH}))
-	// The window the task happened in is the one that was clicked in. A window
-	// that merely had focus - a console behind the work, the shell - is not a
-	// task, and cutting a take to it would be inventing one.
-	for _, e := range evs {
-		if e.Type == "click" && !e.Drop && e.X >= x && e.X < x+w && e.Y >= y && e.Y < y+h {
-			return [4]int{x, y, w, h}, true
-		}
-	}
-	fmt.Printf("crop: %q was in front, but nothing was clicked in it, so the take stays the whole screen\n", app)
-	return [4]int{}, false
+	fmt.Println(logline.Drawn([4]int{x, y, w, h}, plain))
+	return [4]int{x, y, w, h}, true
 }

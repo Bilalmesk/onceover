@@ -1105,6 +1105,20 @@ func WindowUnder(x, y int) (h uintptr, class, title string, pid uint32, image st
 	return h, classOf(h), titleOf(h), pid, imageName(pid)
 }
 
+var procGetAncestor = user32.NewProc("GetAncestor")
+
+// Root is the top-level window a handle belongs to. A click on a child control
+// reports the child's handle, and the window to cut a take to is the window the
+// control lives in, not the control.
+func Root(h uintptr) uintptr {
+	const gaRoot = 2
+	r, _, _ := procGetAncestor.Call(h, gaRoot)
+	if r == 0 {
+		return h
+	}
+	return r
+}
+
 // OurWindows lists the frame and the children it owns, so a log line can say
 // which handle the page actually is.
 func OurWindows() []string {
