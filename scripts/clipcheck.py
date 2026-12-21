@@ -193,8 +193,13 @@ def boxes_overlap(a, b):
     return ax < bx + bw and bx < ax + aw and ay < by + bh and by < ay + ah
 
 
-def frame_changed(clip, card, threshold=40):
+def frame_changed(clip, card, threshold=40, lag=1):
     """How many pixels changed by more than a threshold, frame to frame.
+
+    With lag 2 the count is between a frame and the frame two later, so a change
+    that is undone by then - a caret blink, an encoder blip - does not count and
+    a change that stays does. Both are needed: the floor tells a glyph from a
+    caret, and the lag tells a glyph from a blink.
 
     A mean over the whole box cannot see text: a line of glyphs is a few hundred
     pixels inside a quarter of a million, so it averages to 0.14 out of 255 while
@@ -210,8 +215,8 @@ def frame_changed(clip, card, threshold=40):
     n = cw * ch
     frames = [buf[i * n:(i + 1) * n] for i in range(len(buf) // n)]
     out = []
-    for i in range(len(frames) - 1):
-        a, b = frames[i], frames[i + 1]
+    for i in range(len(frames) - lag):
+        a, b = frames[i], frames[i + lag]
         out.append(sum(1 for p, q in zip(a, b) if abs(p - q) > threshold))
     return out
 
@@ -256,30 +261,118 @@ def own_stretch(steps, i, margin_ms=60):
     return lo, hi
 
 
-def onset_sustained(counts, ms, fps, span_ms=900, lo_ms=None, hi_ms=None, floor_min=80, sustain=3):
-    """The first frame whose change is above the floor and stays above it.
+TYPE_FLOOR = 50
+TYPE_LAG = 2
 
-    Typing is a ramp, not a step: each keystroke adds a slice, so no single
-    frame rises far above the six before it and a rise rule slides forward
-    until the ramp flattens - ten characters in, on a real take. A sustained
-    crossing finds the first keystroke. It also keeps the caret out without a
-    second threshold: the caret changes 36 pixels, never above the floor on its
-    own, and a caret that blinks drops back below it while typing does not.
+
+def onset_typing(adjacent, lasting, ms, fps, span_ms=900, lo_ms=None, hi_ms=None,
+                 floor=TYPE_FLOOR, lag=TYPE_LAG):
+    """Where typing starts showing in the picture, in source ms.
+
+    `adjacent` counts changed pixels between frame i and i+1; `lasting` counts
+    them between frame i and frame i+lag+1. Both are inside the field's own
+    rectangle.
+
+    The onset is the first frame whose change is still there `lag` frames later
+    and is above `floor`. The two conditions do different jobs. The lag rejects
+    anything that is undone - a caret that appears at frame i is gone at i+1, so
+    nothing between i and i+lag differs, and a single encoder blip behaves the
+    same way. The floor rejects what a caret can reach at all: on two real
+    Windows takes a caret changes 36 pixels and the first glyph of "invoice
+    4821" changes 92.
+
+    The rule this replaced wanted three consecutive frames above 80. It cannot
+    fire on a real field: at 24 fps the count drops to 0 between keystrokes, so
+    a real typing run reads 92 0 77 73 61 0 57 0 64 36 0 76 86 68 12 72 and
+    never has three frames in a row above anything. The 218/400/443/528 it was
+    tuned on came from a still fixture whose whole line changes at once.
+
+    The answer is the frame where the change first shows, not the frame the
+    proof starts from: lasting[i] says the change is somewhere in (i, i+lag],
+    and adjacent says which of those frames it is.
     """
     half = int(span_ms * fps / 1000.0)
     mid = int(ms * fps / 1000.0)
-    lo, hi = max(0, mid - half), min(len(counts) - sustain, mid + half)
+    lo, hi = max(0, mid - half), min(len(lasting), len(adjacent) - 1, mid + half)
     if lo_ms is not None:
         lo = max(lo, int(lo_ms * fps / 1000.0))
     if hi_ms is not None:
         hi = min(hi, int(hi_ms * fps / 1000.0))
     if hi <= lo:
         return None
+    # The change has to arrive at frame i+1 and still be there `lag` frames
+    # later. Arriving is adjacent[i+1] above the floor: the frame before it
+    # differs from it by a glyph's worth. Staying is lasting[i], the frame
+    # before the arrival against the frame lag further on: a blip that is gone
+    # by then reads 0 there, and a glyph reads its own size.
+    #
+    # Both halves are needed and the arrival must clear the floor too. With a
+    # bare "> 0" for the arrival, a 36-pixel caret appearing one frame before
+    # the first keystroke was reported as the onset, because the keystroke
+    # itself satisfied the staying test from the frame before it.
     for i in range(lo, hi):
-        if all(counts[i + k] >= floor_min for k in range(sustain)):
-            at = i * 1000.0 / fps
-            return at, at - ms
+        if lasting[i] < floor or adjacent[i + 1] < floor:
+            continue
+        at = (i + 1) * 1000.0 / fps
+        return at, at - ms
     return None
+
+
+def offset_verdict(results, build_off, stamped, limit):
+    """Which offset the picture shows, and whether it is the one the build used.
+
+    A step's gap is where the picture changes minus where the build placed the
+    step, so gap = the action's own latency + (the build's offset - the true
+    one). Every step being out by the same amount is not several misplaced
+    steps, it is one wrong number, and this says so before any step is judged.
+
+    Typing is the only action with a physical bound on its latency: a glyph is
+    in the next frame or two, 0 to 42 ms at 24 fps. So a take that stamps where
+    typing began measures the offset rather than guessing it. A take whose type
+    event is the last keystroke cannot - that gap is the length of the run - and
+    says so.
+
+    Without typing, a click's consequence cannot arrive before the click, which
+    bounds the error from one side; clicks that also agree with each other bound
+    it from the other.
+
+    Returns (ok, detail).
+    """
+    if not results:
+        return False, "no step could be measured, so nothing checks the offset"
+    typing = [r for r in results if r["kind"] == "type" and stamped is not False]
+    if typing:
+        r = typing[0]
+        gap = r["gap"]
+        return abs(gap) <= limit, (
+            "step %d is typing and a glyph appears within a frame of its keystroke: the build used %d ms, "
+            "the first glyph is at %+.0f ms from where it placed the step, so the true offset is %.0f ms "
+            "(limit %.0f)" % (r["n"], build_off, gap, build_off - gap, limit))
+    if stamped is False and any(r["kind"] == "type" for r in results):
+        why = " (this take's type event is its last keystroke, so its gap is the length of the run, not the offset)"
+    else:
+        why = ""
+    # A type step on a take that does not stamp its start says nothing about the
+    # offset: its gap is how long the person took to type. Bounding the offset
+    # from a consequence that cannot arrive before its action means the clicks.
+    clicks = [r for r in results if r["kind"] == "click"]
+    if not clicks:
+        return True, ("no click in this take bounds the offset, and there is no typing that says where its run "
+                      "began, so this run cannot check it" + why)
+    gaps = sorted(r["gap"] for r in clicks)
+    low, spread = gaps[0], gaps[-1] - gaps[0]
+    if low < -limit:
+        return False, (
+            "every step is at least %.0f ms early and a click's consequence cannot arrive before the click, "
+            "so the build's offset of %d ms is at least %.0f ms too big%s"
+            % (-low, build_off, -low, why))
+    if low > limit and spread <= 2 * limit:
+        return False, (
+            "every step is at least %.0f ms late and they agree within %.0f ms, so the build's offset of "
+            "%d ms is %.0f ms too small%s" % (low, spread, build_off, low, why))
+    return True, (
+        "the fastest click lands %.0f ms after its step and the steps spread over %.0f ms, which is the "
+        "app's own paint rather than one wrong number%s" % (low, spread, why))
 
 
 def onset(diffs, ms, fps, span_ms=900, quiet=6, lo_ms=None, hi_ms=None, floor_min=0.1):
@@ -557,6 +650,61 @@ def selftest():
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
+    # The typing onset, on the three cases the rule has to tell apart: a caret
+    # blinking on its own, a one-character value, and a two-character one. The
+    # rule before this wanted three consecutive frames above 80 and could not
+    # fire on a real field at all; these fixtures say the replacement fires on
+    # the first glyph even when the value is one character, and does not fire on
+    # the caret.
+    if shutil.which("ffmpeg"):
+        d = tempfile.mkdtemp(prefix="clipcheck-typing-")
+        try:
+            def typed(name, extra=""):
+                path = os.path.join(d, name + ".mp4")
+                vf = ("drawbox=x=40:y=40:w=2:h=16:color=white:t=fill:enable='lt(mod(n\\,16)\\,8)'"
+                      + ("," + extra if extra else ""))
+                subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi",
+                                "-i", "color=c=0x404040:s=320x120:r=24:d=2", "-vf", vf,
+                                "-pix_fmt", "yuv420p", path], check=True)
+                adj = frame_changed(path, (320, 120, 0, 0))
+                lag = frame_changed(path, (320, 120, 0, 0), lag=TYPE_LAG + 1)
+                return onset_typing(adj, lag, 1250, 24.0, span_ms=1200), max(adj[:28] or [0])
+
+            caret, caret_max = typed("caret")
+            one, _ = typed("one", "drawbox=x=60:y=40:w=10:h=16:color=white:t=fill:enable='gte(n\\,30)'")
+            two, _ = typed("two", "drawbox=x=60:y=40:w=10:h=16:color=white:t=fill:enable='gte(n\\,30)',"
+                                  "drawbox=x=74:y=40:w=10:h=16:color=white:t=fill:enable='gte(n\\,36)'")
+            # A single-frame blip: a big change that is gone by the next frame.
+            # Nothing a person did looks like that, and treating it as the start
+            # of typing would put the step where the encoder hiccuped.
+            blip, _ = typed("blip", "drawbox=x=200:y=40:w=60:h=60:color=white:t=fill:enable='eq(n\\,10)'")
+            # The caret arriving a couple of frames before the first keystroke,
+            # which is what a real take does: the onset is the glyph, not the
+            # caret that blinked on just before it.
+            caret_then_glyph, _ = typed("caret-then-glyph",
+                                        "drawbox=x=40:y=40:w=2:h=16:color=white:t=fill:enable='eq(n\\,29)',"
+                                        "drawbox=x=60:y=40:w=10:h=16:color=white:t=fill:enable='gte(n\\,30)'")
+            near = lambda got: got is not None and abs(got[0] - 1250) <= 2 * 1000.0 / 24
+            # The caret clip and the plain one have their glyph at the same
+            # frame, so the two must give the same answer. Anything else means
+            # the caret moved the onset.
+            ok = (caret is None and blip is None and near(one) and near(two)
+                  and caret_then_glyph is not None and one is not None
+                  and round(caret_then_glyph[0]) == round(one[0]))
+            bad += 0 if ok else 1
+            print("%s %-46s %s" % ("ok  " if ok else "WRONG", "typing starts on the first glyph, not the caret",
+                                   "caret %s (changes %d px), a one-frame blip %s, one character %s, two %s, "
+                                   "a caret one frame before the glyph %s"
+                                   % (None if caret is None else round(caret[0]), caret_max,
+                                      None if blip is None else round(blip[0]),
+                                      None if one is None else round(one[0]),
+                                      None if two is None else round(two[0]),
+                                      None if caret_then_glyph is None else round(caret_then_glyph[0]))))
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+    else:
+        print("skip typing starts on the first glyph, not the caret     no ffmpeg")
+
     print("%d wrong" % bad)
     return 0 if bad == 0 else 1
 
@@ -664,8 +812,12 @@ def main(argv):
             with open(a.steps, encoding="utf-8", errors="replace") as f:
                 steps = json.load(f)
             placed = {}
-            for m in re.finditer(r"clock: step (\d+) sits at source (-?\d+) ms", log):
+            build_off = 0
+            for m in re.finditer(r"clock: step (\d+) sits at source (-?\d+) ms \(event -?\d+, offset (-?\d+) ms\)", log):
                 placed[int(m.group(1))] = int(m.group(2))
+                build_off = int(m.group(3))
+            for m in re.finditer(r"clock: step (\d+) sits at source (-?\d+) ms", log):
+                placed.setdefault(int(m.group(1)), int(m.group(2)))
             sinfo, serr = probe(a.source)
             if sinfo is None:
                 say("the source can be read", False, serr)
@@ -679,10 +831,8 @@ def main(argv):
                 # paint is not a step in the wrong place. Three frames is 125 ms
                 # at 24 fps and still catches a step that is half a second out.
                 limit = 3 * 1000.0 / (sfps or 25)
-                measured = 0
-                seen = []
+                results = []
                 skipped = []
-                late = []
                 # Asked once, of the take's own events, and printed every run:
                 # whether a type step's moment is where the run began.
                 stamped = stamps_typing_start(a.take)
@@ -696,6 +846,11 @@ def main(argv):
                 else:
                     note("the take says where its typing began",
                          "it cannot be read: no events.jsonl beside %s" % (a.take or "no --take"))
+
+                # Every step is measured first and judged afterwards, because
+                # the offset is judged before the steps are: one wrong offset
+                # moves every step, and a run that says so once is worth more
+                # than a run that says it three times in three ways.
                 for si, st in enumerate(steps):
                     n = st.get("n", 0)
                     if n not in placed:
@@ -717,24 +872,20 @@ def main(argv):
                         # with 8 px of padding the onset moved 200 ms earlier
                         # and with 24 px it vanished.
                         box = source_box(click, (sinfo["width"], sinfo["height"]), st.get("control"), pad=0)
-                    changed = frame_changed(a.source, box)
+                    adjacent = frame_changed(a.source, box)
                     lo_ms, hi_ms = own_stretch(steps, si)
-                    # Counts, so the floor is in pixels rather than grey levels:
-                    # a few hundred pixels is a line of text arriving.
                     # A click is looked for as far ahead as a late consequence
                     # is still explicable; the lateness itself is judged below,
                     # not by whether the search could reach it.
                     span = 600
                     if st.get("kind") == "click":
                         span = TOO_LATE_MS + 200
-                        got = onset(changed, st.get("t", 0), sfps, span_ms=span, lo_ms=lo_ms,
+                        got = onset(adjacent, st.get("t", 0), sfps, span_ms=span, lo_ms=lo_ms,
                                     hi_ms=hi_ms, floor_min=80)
                     else:
-                        # Typing ramps rather than jumps, so a type step is
-                        # measured by where the count crosses the floor and
-                        # stays, not by where it leaps.
-                        got = onset_sustained(changed, st.get("t", 0), sfps, span_ms=span,
-                                              lo_ms=lo_ms, hi_ms=hi_ms, floor_min=80)
+                        lasting = frame_changed(a.source, box, lag=TYPE_LAG + 1)
+                        got = onset_typing(adjacent, lasting, st.get("t", 0), sfps, span_ms=span,
+                                           lo_ms=lo_ms, hi_ms=hi_ms)
                     if got is None:
                         # A step that could not be measured is not a pass, and
                         # the two lines that judge it say the same thing. The
@@ -767,10 +918,24 @@ def main(argv):
                         else:
                             say("step %d could not be measured" % n, False, reason)
                         continue
-                    measured += 1
                     at, off = got
-                    seen.append((n, box, at))
-                    gap = at - placed[n]
+                    results.append({"n": n, "kind": st.get("kind"), "box": box, "at": at,
+                                    "gap": at - placed[n]})
+
+                # The one number every step depends on, before the steps it
+                # moves. Nothing verified it until now: each rewrite made the
+                # number move and called that proof, and a step reading close to
+                # zero proves nothing when the error hides inside the allowance.
+                ok, detail = offset_verdict(results, build_off, stamped, limit)
+                say("the offset is the one the picture shows", ok, detail)
+
+                measured = 0
+                seen = []
+                late = []
+                for r in results:
+                    measured += 1
+                    seen.append((r["n"], r["box"], r["at"]))
+                    gap = r["gap"]
                     # A click whose consequence is a cold dialog arrives after
                     # the click, by design: the product takes a click's picture
                     # before the click, so the step is not misplaced when the
@@ -779,17 +944,17 @@ def main(argv):
                     # where "the app took its time" stops explaining it.
                     # Measured on two Windows takes: 600 and 626 ms for the
                     # Find dialog, 14 and 15 ms for a menu that opens at once.
-                    if st.get("kind") == "click" and gap > LATE_MS:
-                        late.append((n, round(gap)))
-                        say("step %d's consequence arrives late" % n, gap <= TOO_LATE_MS,
+                    if r["kind"] == "click" and gap > LATE_MS:
+                        late.append((r["n"], round(gap)))
+                        say("step %d's consequence arrives late" % r["n"], gap <= TOO_LATE_MS,
                             "the build put it at source %.0f ms, the picture changes %.0f ms later "
                             "(late beyond %.0f ms is expected for a dialog; beyond %.0f ms is not)"
-                            % (placed[n], gap, LATE_MS, TOO_LATE_MS))
+                            % (placed[r["n"]], gap, LATE_MS, TOO_LATE_MS))
                         continue
-                    say("step %d's moment sits on the action" % n,
+                    say("step %d's moment sits on the action" % r["n"],
                         abs(gap) <= limit,
                         "the build put it at source %.0f ms, the picture changes at %.0f ms, off %+.0f ms (limit %.0f)"
-                        % (placed[n], at, gap, limit))
+                        % (placed[r["n"]], r["at"], gap, limit))
                 # Every step measured, or a printed reason for each one that was
                 # not. This line owns the verdict, and it agrees with the
                 # per-step lines: a skip that was a FAIL there is an unexplained
