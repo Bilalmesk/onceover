@@ -3,6 +3,7 @@ package clock
 import (
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -55,5 +56,15 @@ func TestFromTypingIgnoresABlinkingCaret(t *testing.T) {
 	}
 	if found {
 		t.Fatalf("measured %d ms from a caret that only blinks, want nothing", got)
+	}
+}
+
+// An epoch where a video time belongs is a caller's mistake, and it used to
+// read as "no glyph found" - the same silence a broken take produces. It says
+// what it is instead.
+func TestFromTypingRefusesAnEpoch(t *testing.T) {
+	if _, _, err := FromTyping("nowhere.mp4", 1797852344589, 24, nil); err == nil ||
+		!strings.Contains(err.Error(), "epoch") {
+		t.Fatalf("got %v, want an error naming the epoch", err)
 	}
 }

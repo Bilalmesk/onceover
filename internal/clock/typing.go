@@ -38,12 +38,24 @@ const (
 // at the first glyph of a run of typing that began at startMs, and whether it
 // could measure that at all.
 //
+// startMs is a time in the video's own clock - the event time minus the take's
+// start epoch - not an epoch. An epoch here is a seek to 1.79 billion seconds,
+// which is how this returned "only 0 frames around the keystroke" on its first
+// real run.
+//
 // box is the field's rectangle in the source's own pixels. An empty or unusable
 // box means the whole frame, which is noisier but still better than a number
 // nobody measured.
 func FromTyping(source string, startMs int64, fps int, box []int) (int64, bool, error) {
 	if fps <= 0 {
 		fps = 24
+	}
+	// A video time of more than a hundred billion milliseconds is a year 5138
+	// capture; in practice it is an epoch handed in where a video time belongs,
+	// which seeks past the end and reads nothing. Say so instead of reporting
+	// that the glyph was not found.
+	if startMs > 1e11 {
+		return 0, false, fmt.Errorf("the keystroke is at %d ms, which is an epoch rather than a time in the video", startMs)
 	}
 	from := startMs - typingLead
 	if from < 0 {

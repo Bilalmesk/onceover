@@ -169,7 +169,14 @@ func buildTake(dir string, o buildOptions) (int, error) {
 	var off int64
 	offWhy := "no typing in this take to measure it from"
 	if start, field, ok := typingStart(p.Events); ok && p.Source() != "" {
-		measured, found, cerr := clock.FromTyping(p.Source(), start, p.Take.FPS, field)
+		// The event is stamped in epoch milliseconds and the video's clock
+		// starts at the take's own start: passing the epoch through was a seek
+		// to 1.79 billion seconds and no frames at all.
+		rel := start - p.Take.Start
+		if rel < 0 {
+			rel = 0
+		}
+		measured, found, cerr := clock.FromTyping(p.Source(), rel, p.Take.FPS, field)
 		if cerr != nil {
 			return 0, fmt.Errorf("clock: %w", cerr)
 		}
