@@ -131,6 +131,14 @@ produced a clip whose first 50 of 107 frames were the runner's own PowerShell
 console, because the clip started from arithmetic rather than from what was in
 front.
 
+**A clip's picture is the frame the timeline asked for** (v0.1.10). It was not:
+the card's image was cached and reused while the camera was still, so the picture
+froze at the last frame before the camera moved and the clip opened on the window
+that had been gone for two seconds. The cache is gone, and the frame the renderer
+holds is now the one containing the moment it asked for rather than one before
+it. Found by the frame-0 check on two runs in a row, and proved on the same take:
+frame 0 reads 255 against the take's 231, where it read 32 before.
+
 **The middle is enforced by covering, not by cutting** (v0.1.9). The take's
 focus events give the stretches where its window was not in front, and those
 frames are covered with a flat surface while the step's caption stays on it. The

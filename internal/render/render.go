@@ -242,14 +242,16 @@ func Clip(p *project.Project, cam *camera.Cam, tl *timeline.Map, spans []redact.
 	frameBytes := vw * vh * 3
 	frameBuf := make([]byte, frameBytes)
 	cur := image.NewRGBA(image.Rect(0, 0, vw, vh))
-	var frameEnd float64 = 1000 / float64(srcFPS)
+	// frameEnd is the end of the frame in hand, so it starts at zero: the loop
+	// reads until the frame in hand covers tSrc. Starting it at one frame's
+	// length made every read land one frame early, which is how the clip's
+	// first frame was the last frame of the window before the take's.
+	var frameEnd float64
 	haveFrame := false
 
 	w := bufio.NewWriterSize(encIn, 1<<20)
 	rgb := make([]byte, opt.W*opt.H*3)
 	canvas := image.NewRGBA(base.Bounds())
-	var lastRect camera.Rect
-	var lastScaled *image.RGBA
 	track := BuildTrack(p.Events, tl.Duration)
 	clicks := Clicks(p.Events)
 
@@ -321,23 +323,23 @@ func Clip(p *project.Project, cam *camera.Cam, tl *timeline.Map, spans []redact.
 		} else {
 			rect = openWide(cam.At(tSrc), tOut, vw, vh)
 		}
-		var scaled *image.RGBA
-		if lastScaled != nil && math.Abs(rect.X-lastRect.X) < 0.4 && math.Abs(rect.Y-lastRect.Y) < 0.4 &&
-			math.Abs(rect.W-lastRect.W) < 0.4 && math.Abs(rect.H-lastRect.H) < 0.4 {
-			scaled = lastScaled
-		} else {
-			scaled = image.NewRGBA(image.Rect(0, 0, cardW, cardH))
-			src := image.Rect(int(rect.X), int(rect.Y), int(rect.X+rect.W), int(rect.Y+rect.H)).Intersect(cur.Bounds())
-			if src.Empty() {
-				src = cur.Bounds()
-			}
-			var scaler xdraw.Interpolator = xdraw.CatmullRom
-			if opt.Fast {
-				scaler = xdraw.ApproxBiLinear
-			}
-			scaler.Scale(scaled, scaled.Bounds(), cur, src, draw.Src, nil)
-			lastRect, lastScaled = rect, scaled
+		// The card is recomposited from every frame. There used to be a cache
+		// here keyed on the camera's rectangle, and a rectangle is a crop of a
+		// moving picture: "the crop did not move" is not "the image did not
+		// change". While the camera was still the card kept the frame from the
+		// last time it moved, which is how a clip opened on a console window
+		// that had been gone for two seconds - and passed every check that
+		// asked where the steps were, because the timeline was right all along.
+		scaled := image.NewRGBA(image.Rect(0, 0, cardW, cardH))
+		src := image.Rect(int(rect.X), int(rect.Y), int(rect.X+rect.W), int(rect.Y+rect.H)).Intersect(cur.Bounds())
+		if src.Empty() {
+			src = cur.Bounds()
 		}
+		var scaler xdraw.Interpolator = xdraw.CatmullRom
+		if opt.Fast {
+			scaler = xdraw.ApproxBiLinear
+		}
+		scaler.Scale(scaled, scaled.Bounds(), cur, src, draw.Src, nil)
 
 		copy(canvas.Pix, base.Pix)
 		away := false
