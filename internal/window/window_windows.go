@@ -1114,6 +1114,28 @@ func WindowAt(x, y int) uintptr {
 	return h
 }
 
+// Owner is the window that owns this one: for a menu or a popup that is the
+// application's frame, for a dialog it is the window it was opened from. A menu
+// is the window a click on its items lands in, and it is gone the moment the
+// menu closes, so the owner is what a take can still be cut to.
+func Owner(h uintptr) uintptr {
+	const gaRootOwner = 3
+	r, _, _ := procGetAncestor.Call(h, gaRootOwner)
+	if r == 0 {
+		return 0
+	}
+	return r
+}
+
+// PidOf is the process a window belongs to. Handles are reused after a window
+// is destroyed, so a handle that still resolves is not proof that it is still
+// the same window; the process it belongs to is the cheap check that it is.
+func PidOf(h uintptr) uint32 {
+	var pid uint32
+	procGetWindowThreadPID.Call(h, uintptr(unsafe.Pointer(&pid)))
+	return pid
+}
+
 // TitleOf is a window's title, by handle. WindowUnder answers for the control a
 // click lands on, and a control usually has no title of its own, so the name of
 // the window that was cut to has to be asked of the window.

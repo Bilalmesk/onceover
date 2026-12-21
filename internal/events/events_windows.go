@@ -419,12 +419,14 @@ func mouseProc(nCode int32, wParam uintptr, lParam uintptr) uintptr {
 				// time: a popup that has closed, a window that moved or a click
 				// on the taskbar all make the later question a different one.
 				win := window.Root(window.WindowAt(int(ms.Pt.X), int(ms.Pt.Y)))
-				winTitle := ""
+				owner := window.Owner(win)
+				winTitle, winPid := "", uint32(0)
 				if win != 0 {
 					winTitle = window.TitleOf(win)
+					winPid = window.PidOf(win)
 				}
 				id := r.add(model.Event{T: now, Type: "click", X: x, Y: y, Button: button,
-					Win: int64(win), WinTitle: winTitle})
+					Win: int64(win), WinTitle: winTitle, WinOwner: int64(owner), WinPid: winPid})
 				r.askName(id, int(ms.Pt.X), int(ms.Pt.Y))
 			case wmMouseWheel:
 				delta := int(int16(ms.MouseData >> 16))

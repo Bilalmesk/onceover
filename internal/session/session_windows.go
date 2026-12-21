@@ -149,22 +149,49 @@ func targetWindow(evs []model.Event) ([4]int, string, bool) {
 	)
 	// A take recorded since the click started carrying its window has the answer
 	// already: the handle read at the moment of the click, not at stop time.
+	old := true
 	for _, e := range evs {
 		if e.Type != "click" || e.Drop || e.Win == 0 {
 			continue
 		}
-		h := uintptr(e.Win)
-		title := e.WinTitle
-		if plain, ok := window.RectOf(h); ok {
+		old = false
+		// The window the click went to, or the window that owns it: a click on a
+		// menu item lands in the menu, and a menu is gone the moment it closes.
+		for _, cand := range []uintptr{uintptr(e.Win), uintptr(e.WinOwner)} {
+			if cand == 0 || window.IsOurWindow(cand) {
+				continue
+			}
+			plain, ok := window.RectOf(cand)
+			if !ok {
+				continue
+			}
+			// Handles are reused: a window that still resolves may not be the
+			// one that was clicked, and cutting to a stranger's frame is worse
+			// than cutting to nothing.
+			if pid := window.PidOf(cand); e.WinPid != 0 && pid != 0 && pid != e.WinPid {
+				fmt.Printf("crop: the handle clicked at %d,%d belongs to another program now, so the take stays the whole screen\n", e.X, e.Y)
+				return [4]int{}, "", false
+			}
+			if e.X < plain[0] || e.X >= plain[0]+plain[2] || e.Y < plain[1] || e.Y >= plain[1]+plain[3] {
+				fmt.Printf("crop: the window %q moved or was resized after the click at %d,%d, so the take stays the whole screen\n", e.WinTitle, e.X, e.Y)
+				return [4]int{}, "", false
+			}
 			x, y, w, hh := plain[0], plain[1], plain[2], plain[3]
-			if fr, ok := window.FrameRect(h); ok {
+			if fr, ok := window.FrameRect(cand); ok {
 				x, y, w, hh = fr[0], fr[1], fr[2], fr[3]
 			}
 			fmt.Println(logline.Drawn([4]int{x, y, w, hh}, plain))
+			title := e.WinTitle
+			if cand != uintptr(e.Win) {
+				title = window.TitleOf(cand)
+			}
 			return [4]int{x, y, w, hh}, title, true
 		}
-		fmt.Printf("crop: the window %q that the first click went to has closed, so the take stays the whole screen\n", title)
+		fmt.Printf("crop: the window %q that the first click went to has closed, so the take stays the whole screen\n", e.WinTitle)
 		return [4]int{}, "", false
+	}
+	if old {
+		fmt.Println("crop: this take was recorded before clicks carried their window, so the window is the one under the first click now")
 	}
 	for _, e := range evs {
 		if e.Type != "click" || e.Drop {

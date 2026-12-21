@@ -68,6 +68,11 @@ type Event struct {
 	// the take is cut.
 	Win      int64  `json:"win,omitempty"`
 	WinTitle string `json:"win_title,omitempty"`
+	// WinOwner is the window that owns the one the click landed in, read at the
+	// same moment: a click on a menu item lands in the menu, which is gone by
+	// stop time, and the owner is the application's frame that is still there.
+	WinOwner int64  `json:"win_owner,omitempty"`
+	WinPid   uint32 `json:"win_pid,omitempty"`
 	Name     string `json:"name,omitempty"`
 	Rect     []int  `json:"rect,omitempty"`
 	// ID is the event's own identity inside one take. It is written to
