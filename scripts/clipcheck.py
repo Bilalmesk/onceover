@@ -238,7 +238,10 @@ def own_stretch(steps, i, margin_ms=60):
     window is bounded by the midpoints to the neighbouring steps' moments.
     """
     st = steps[i]
-    lo, hi = -1.0, -1.0
+    # None, not a sentinel: a sentinel of -1 read as a bound and collapsed the
+    # window for the last step to nothing, so the last step of every take was
+    # reported as "no change big enough" and never measured at all.
+    lo, hi = None, None
     if i > 0 and steps[i - 1].get("t") is not None:
         lo = (steps[i - 1]["t"] + st["t"]) / 2.0 + margin_ms
     if i + 1 < len(steps) and steps[i + 1].get("t") is not None:
