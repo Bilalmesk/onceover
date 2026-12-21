@@ -256,6 +256,32 @@ def own_stretch(steps, i, margin_ms=60):
     return lo, hi
 
 
+def onset_sustained(counts, ms, fps, span_ms=900, lo_ms=None, hi_ms=None, floor_min=80, sustain=3):
+    """The first frame whose change is above the floor and stays above it.
+
+    Typing is a ramp, not a step: each keystroke adds a slice, so no single
+    frame rises far above the six before it and a rise rule slides forward
+    until the ramp flattens - ten characters in, on a real take. A sustained
+    crossing finds the first keystroke. It also keeps the caret out without a
+    second threshold: the caret changes 36 pixels, never above the floor on its
+    own, and a caret that blinks drops back below it while typing does not.
+    """
+    half = int(span_ms * fps / 1000.0)
+    mid = int(ms * fps / 1000.0)
+    lo, hi = max(0, mid - half), min(len(counts) - sustain, mid + half)
+    if lo_ms is not None:
+        lo = max(lo, int(lo_ms * fps / 1000.0))
+    if hi_ms is not None:
+        hi = min(hi, int(hi_ms * fps / 1000.0))
+    if hi <= lo:
+        return None
+    for i in range(lo, hi):
+        if all(counts[i + k] >= floor_min for k in range(sustain)):
+            at = i * 1000.0 / fps
+            return at, at - ms
+    return None
+
+
 def onset(diffs, ms, fps, span_ms=900, quiet=6, lo_ms=None, hi_ms=None, floor_min=0.1):
     """Where the step's action starts showing in the picture, in clip ms.
 
@@ -570,7 +596,12 @@ def main(argv):
                 sfps = (sinfo["frames"] / sinfo["seconds"]) if sinfo["seconds"] else 0.0
                 say("the source can be read", bool(sfps),
                     "%sx%s, %d frames, %.1fs" % (sinfo["width"], sinfo["height"], sinfo["frames"], sinfo["seconds"]))
-                limit = 2 * 1000.0 / (sfps or 25)
+                # Three frames, not two: menu clicks measured 14, 15, 88 and 90
+                # ms after the click across four Windows takes, so an app's own
+                # paint variance straddles a two-frame allowance and a 90 ms
+                # paint is not a step in the wrong place. Three frames is 125 ms
+                # at 24 fps and still catches a step that is half a second out.
+                limit = 3 * 1000.0 / (sfps or 25)
                 measured = 0
                 seen = []
                 skipped = []
@@ -590,7 +621,12 @@ def main(argv):
                     if st.get("kind") == "click":
                         box = (sinfo["width"], sinfo["height"], 0, 0)
                     else:
-                        box = source_box(click, (sinfo["width"], sinfo["height"]), st.get("control"))
+                        # No padding for a type step: the control's rectangle is
+                        # the field, and padding pulls in the window's edge and
+                        # scrollbar, which change before the first keystroke -
+                        # with 8 px of padding the onset moved 200 ms earlier
+                        # and with 24 px it vanished.
+                        box = source_box(click, (sinfo["width"], sinfo["height"]), st.get("control"), pad=0)
                     changed = frame_changed(a.source, box)
                     lo_ms, hi_ms = own_stretch(steps, si)
                     # Counts, so the floor is in pixels rather than grey levels:
@@ -601,8 +637,14 @@ def main(argv):
                     span = 600
                     if st.get("kind") == "click":
                         span = TOO_LATE_MS + 200
-                    got = onset(changed, st.get("t", 0), sfps, span_ms=span, lo_ms=lo_ms, hi_ms=hi_ms,
-                                floor_min=80)
+                        got = onset(changed, st.get("t", 0), sfps, span_ms=span, lo_ms=lo_ms,
+                                    hi_ms=hi_ms, floor_min=80)
+                    else:
+                        # Typing ramps rather than jumps, so a type step is
+                        # measured by where the count crosses the floor and
+                        # stays, not by where it leaps.
+                        got = onset_sustained(changed, st.get("t", 0), sfps, span_ms=span,
+                                              lo_ms=lo_ms, hi_ms=hi_ms, floor_min=80)
                     if got is None:
                         # A step that could not be measured is not a pass. Say
                         # which one and why, and let the aggregate below decide
