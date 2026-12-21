@@ -186,6 +186,29 @@ def boxes_overlap(a, b):
     return ax < bx + bw and bx < ax + aw and ay < by + bh and by < ay + ah
 
 
+def frame_changed(clip, card, threshold=40):
+    """How many pixels changed by more than a threshold, frame to frame.
+
+    A mean over the whole box cannot see text: a line of glyphs is a few hundred
+    pixels inside a quarter of a million, so it averages to 0.14 out of 255 while
+    a blinking caret averages to 0.55 - the caret looks like the bigger event and
+    the typing disappears. Counting pixels that actually changed does not care
+    how small the changed area is, only whether anything changed.
+    """
+    cw, ch, cx, cy = card
+    vf = "crop=%d:%d:%d:%d,format=gray" % (cw, ch, cx, cy)
+    r = subprocess.run(["ffmpeg", "-v", "error", "-i", clip, "-vf", vf,
+                        "-f", "rawvideo", "-"], capture_output=True)
+    buf = r.stdout or b""
+    n = cw * ch
+    frames = [buf[i * n:(i + 1) * n] for i in range(len(buf) // n)]
+    out = []
+    for i in range(len(frames) - 1):
+        a, b = frames[i], frames[i + 1]
+        out.append(sum(1 for p, q in zip(a, b) if abs(p - q) > threshold))
+    return out
+
+
 def frame_diffs(clip, card, size=32):
     """How much the card's picture changes from one frame to the next.
 
@@ -223,7 +246,7 @@ def own_stretch(steps, i, margin_ms=60):
     return lo, hi
 
 
-def onset(diffs, ms, fps, span_ms=900, quiet=6, lo_ms=None, hi_ms=None):
+def onset(diffs, ms, fps, span_ms=900, quiet=6, lo_ms=None, hi_ms=None, floor_min=0.1):
     """Where the step's action starts showing in the picture, in clip ms.
 
     The frame whose change rises furthest above the frames just before it,
@@ -251,7 +274,12 @@ def onset(diffs, ms, fps, span_ms=900, quiet=6, lo_ms=None, hi_ms=None):
     # window's own noise instead, so the answer is "this frame rose above what
     # this picture does when nothing happens".
     window = diffs[lo:hi] or [0.0]
-    floor = max(0.1, 4 * sorted(window)[len(window) // 2])
+    # The floor is a fraction of the biggest change the window has in it, not an
+    # absolute number: an absolute floor either lets noise through (0.14 passed
+    # as an action) or hides a real change, and which one it does depends on the
+    # size of the box and the contrast of the picture. A change has to be a real
+    # fraction of what this window is capable of.
+    floor = max(floor_min, 0.05 * max(window))
     # The earliest frame that rises above the floor, not the biggest: an
     # action's onset is the first thing it changes, and the largest single
     # change is as likely to be the fourth character of a word as its first.
@@ -542,9 +570,12 @@ def main(argv):
                         continue
                     click = st.get("click") or [0, 0]
                     box = source_box(click, (sinfo["width"], sinfo["height"]), st.get("control"))
-                    diffs = frame_diffs(a.source, box)
+                    changed = frame_changed(a.source, box)
                     lo_ms, hi_ms = own_stretch(steps, si)
-                    got = onset(diffs, st.get("t", 0), sfps, span_ms=600, lo_ms=lo_ms, hi_ms=hi_ms)
+                    # Counts, so the floor is in pixels rather than grey levels:
+                    # a few hundred pixels is a line of text arriving.
+                    got = onset(changed, st.get("t", 0), sfps, span_ms=600, lo_ms=lo_ms, hi_ms=hi_ms,
+                                floor_min=80)
                     if got is None:
                         continue
                     measured += 1
