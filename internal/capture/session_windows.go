@@ -82,11 +82,22 @@ func (s *GDSession) loop() {
 				s.err = err
 				return
 			}
+			at := int64(float64(s.frames) / float64(s.fps) * 1000)
+			h := frameHash(frame)
+			// The screen can stop answering while the application is still
+			// working. Once the frame has been the same for a moment, ask the
+			// window to draw itself instead: on a session with no compositor
+			// that is the only thing that shows what the person is doing.
+			if h == s.lastHash && s.sameFrom >= 0 && at-s.sameFrom >= refreshMs {
+				if s.grabber.Refresh(Foreground()) {
+					h = frameHash(frame)
+				}
+			}
 			if _, err := s.raw.Write(frame); err != nil {
 				s.err = err
 				return
 			}
-			s.noteFrame(frame)
+			s.note(h, at)
 			s.frames++
 		}
 		next := s.start.Add(time.Duration(float64(s.frames) / float64(s.fps) * float64(time.Second)))
@@ -98,10 +109,26 @@ func (s *GDSession) loop() {
 	}
 }
 
-// stallMs is how long the picture may stay identical before the take records
-// it. A caret blink is shorter than this; a screen that has stopped changing
-// while somebody types is longer.
-const stallMs = 750
+const (
+	// stallMs is how long the picture may stay identical before the take
+	// records it. A caret blink is shorter than this; a screen that has stopped
+	// changing while somebody types is longer.
+	stallMs = 750
+	// refreshMs is how long it may stay identical before the window is asked to
+	// draw itself. Short enough that the typing is still there to be seen.
+	refreshMs = 250
+)
+
+// frameHash is a cheap fingerprint of a frame: the same screen twice is the
+// same bytes, and the loop has to notice that at the rate it grabs.
+func frameHash(frame []byte) uint64 {
+	var h uint64 = 1469598103934665603
+	for _, b := range frame {
+		h ^= uint64(b)
+		h *= 1099511628211
+	}
+	return h
+}
 
 // noteFrame watches for the capture handing back the same frame over and over.
 //
@@ -110,13 +137,7 @@ const stallMs = 750
 // tenths of a second of still while eleven characters were typed is a clip
 // that shows a field filling in at the end, and no check can recover from it -
 // so the take records where it happened.
-func (s *GDSession) noteFrame(frame []byte) {
-	var h uint64 = 1469598103934665603
-	for _, b := range frame {
-		h ^= uint64(b)
-		h *= 1099511628211
-	}
-	at := int64(float64(s.frames) / float64(s.fps) * 1000)
+func (s *GDSession) note(h uint64, at int64) {
 	if h == s.lastHash {
 		if s.sameFrom < 0 {
 			s.sameFrom = at

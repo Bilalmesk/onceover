@@ -96,6 +96,24 @@ func (s *Session) Stop() (*model.Take, error) {
 	case found:
 		fmt.Printf("crop: %v is not a usable region of the capture, so the take stays the whole screen\n", region)
 	}
+	// A stall that ran through a typing run is not a quiet screen. The take
+	// cannot show what the person typed, and a guide made from it would show a
+	// field that fills in at the end - the one thing this app exists to prevent.
+	// The files stay on disk, because they are the evidence; the recording
+	// fails, here, where the person is still looking at it.
+	for _, st := range take.Stalls {
+		for _, e := range evs {
+			if e.Type != "type" || e.End <= e.T {
+				continue
+			}
+			from, to := e.T-take.Start, e.End-take.Start
+			if to > st[0] && from < st[1] {
+				return take, fmt.Errorf("the capture stopped seeing the screen for %.2fs (%.2fs to %.2fs into the take) while you were typing (%.2fs to %.2fs): this take cannot show the typing, so it was not kept as one - the files are in %s",
+					float64(st[1]-st[0])/1000, float64(st[0])/1000, float64(st[1])/1000,
+					float64(from)/1000, float64(to)/1000, s.dir)
+			}
+		}
+	}
 	return take, nil
 }
 

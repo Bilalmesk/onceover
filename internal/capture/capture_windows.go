@@ -34,6 +34,8 @@ var (
 	procGetDIBits              = gdi32.NewProc("GetDIBits")
 	procDeleteObject           = gdi32.NewProc("DeleteObject")
 	procDeleteDC               = gdi32.NewProc("DeleteDC")
+	procPrintWindow            = user32.NewProc("PrintWindow")
+	procGetForegroundWindow    = user32.NewProc("GetForegroundWindow")
 )
 
 const (
@@ -46,6 +48,11 @@ const (
 	captureBlt = 0x40000000
 	dibRGB     = 0
 	biRGB      = 0
+
+	// PW_RENDERFULLCONTENT asks the window to draw itself including whatever it
+	// hands to the compositor. Without it a window that draws through DWM
+	// answers with an empty or stale bitmap.
+	pwRenderFullContent = 2
 )
 
 type bitmapInfoHeader struct {
@@ -169,6 +176,77 @@ func (g *screenGrabber) Grab() ([]byte, error) {
 		return nil, fmt.Errorf("GetDIBits: %v", err)
 	}
 	return g.buf, nil
+}
+
+// Foreground is the window the person is working in, which is the one worth
+// asking when the screen stops answering.
+func Foreground() uintptr {
+	h, _, _ := procGetForegroundWindow.Call()
+	return h
+}
+
+// Refresh asks a window to draw itself into the frame we already have.
+//
+// A screen BitBlt reads the composited surface, and on a session with no
+// visible desktop - or a window that has stopped being composited - that
+// surface stops changing while the application is still working. PrintWindow
+// goes to the application instead: it sends WM_PRINT with PW_RENDERFULLCONTENT
+// and the window draws itself into a bitmap of our own. The bitmap is then put
+// into the frame at the window's place on screen, so the frame is the screen
+// with that window refreshed in it.
+//
+// It returns false when the window would not draw, which is information: the
+// caller keeps the screen's frame and the take records the stall.
+func (g *screenGrabber) Refresh(h uintptr) bool {
+	if h == 0 {
+		return false
+	}
+	r, ok := window.RectOf(h)
+	if !ok || r[2] <= 0 || r[3] <= 0 {
+		return false
+	}
+	x, y, w, hh := r[0]-g.originX, r[1]-g.originY, r[2], r[3]
+	sx, sy := 0, 0
+	if x < 0 {
+		sx, w, x = -x, w+x, 0
+	}
+	if y < 0 {
+		sy, hh, y = -y, hh+y, 0
+	}
+	if w <= 0 || hh <= 0 {
+		return false
+	}
+	if x+w > g.w {
+		w = g.w - x
+	}
+	if y+hh > g.h {
+		hh = g.h - y
+	}
+	if w <= 0 || hh <= 0 {
+		return false
+	}
+	hdcWin, _, _ := procCreateCompatibleDC.Call(uintptr(g.hdcScreen))
+	if hdcWin == 0 {
+		return false
+	}
+	defer procDeleteDC.Call(hdcWin)
+	bmp, _, _ := procCreateCompatibleBitmap.Call(uintptr(g.hdcScreen), uintptr(r[2]), uintptr(r[3]))
+	if bmp == 0 {
+		return false
+	}
+	defer procDeleteObject.Call(bmp)
+	old, _, _ := procSelectObject.Call(hdcWin, bmp)
+	defer procSelectObject.Call(hdcWin, old)
+	if drawn, _, _ := procPrintWindow.Call(h, hdcWin, pwRenderFullContent); drawn == 0 {
+		return false
+	}
+	if ok, _, _ := procBitBlt.Call(uintptr(g.hdcMem), uintptr(x), uintptr(y), uintptr(w), uintptr(hh),
+		hdcWin, uintptr(sx), uintptr(sy), srcCopy); ok == 0 {
+		return false
+	}
+	got, _, _ := procGetDIBits.Call(uintptr(g.hdcMem), uintptr(g.hBitmap), 0, uintptr(g.h),
+		uintptr(unsafe.Pointer(&g.buf[0])), uintptr(unsafe.Pointer(&g.info)), dibRGB)
+	return got != 0
 }
 
 // Size reports the capture size.
