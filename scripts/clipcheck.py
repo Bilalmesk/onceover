@@ -563,6 +563,7 @@ def main(argv):
                 limit = 2 * 1000.0 / (sfps or 25)
                 measured = 0
                 seen = []
+                skipped = []
                 for si, st in enumerate(steps):
                     n = st.get("n", 0)
                     if n not in placed:
@@ -577,6 +578,17 @@ def main(argv):
                     got = onset(changed, st.get("t", 0), sfps, span_ms=600, lo_ms=lo_ms, hi_ms=hi_ms,
                                 floor_min=80)
                     if got is None:
+                        # A step that could not be measured is not a pass. Say
+                        # which one and why, and let the aggregate below decide
+                        # whether that is acceptable - a run that quietly drops
+                        # steps and stays green is measuring less and calling it
+                        # success.
+                        reason = "no change big enough in its own stretch"
+                        if st.get("kind") == "type":
+                            reason = ("a type step's moment is stamped at the end of its typing run, "
+                                      "so the picture changes before the moment it claims")
+                        skipped.append((n, reason))
+                        say("step %d could not be measured" % n, False, reason)
                         continue
                     measured += 1
                     at, off = got
@@ -585,8 +597,15 @@ def main(argv):
                         abs(at - placed[n]) <= limit,
                         "the build put it at source %.0f ms, the picture changes at %.0f ms, off %+.0f ms (limit %.0f)"
                         % (placed[n], at, at - placed[n], limit))
-                say("at least one step's action changed the picture", measured > 0,
-                    "%d of %d steps measured" % (measured, len(steps)))
+                # Every step measured, or a printed reason for each one that was
+                # not. A skipped step is never silently a pass.
+                known = [n for n, why in skipped if "stamped at the end" in why]
+                unknown = [(n, why) for n, why in skipped if "stamped at the end" not in why]
+                say("every step was measured, or its reason is on this run",
+                    measured + len(skipped) == len(steps) and not unknown,
+                    "%d of %d measured, %d skipped for the type-stamp reason, %d unexplained%s"
+                    % (measured, len(steps), len(known), len(unknown),
+                       "" if not unknown else ": " + ", ".join("step %d" % n for n, _ in unknown)))
                 # Two boxes that do not overlap cannot see the same local change.
                 # If they report the same frame, the crop is not being applied
                 # or the difference is being taken over the whole frame, and
