@@ -184,8 +184,12 @@ Two things the check cannot yet say, both recorded rather than dropped:
   source, the clip-side onset check went away with it, and that was the only
   thing that would have noticed a step whose moment falls while the camera is
   moving. Nothing checks for it today.
-- **The trim's floor compares two clocks.** The clip's start is clamped with
-  `front`, which is an event time from the take's events, against a trim
-  expressed in source milliseconds. A capture that lags the events by a second
-  passes a floor that thinks it is being generous. The floor has to be the
-  focus event converted into the picture's clock before it is compared.
+- **The trim's floor compared two clocks, and now does not.** The clip's start
+  was clamped with `front`, an event time from the take's events, against a trim
+  expressed in source milliseconds. v0.1.8 converts it into the picture's clock
+  with the measured offset before comparing, and `TestTheTrimFloorIsInThePicturesClock`
+  pins that: an action at 3000 ms with a 200 ms offset and a window front at
+  2600 ms puts the floor at 2400 ms of video. That is what the unit test proves -
+  the comparison, not that a capture can no longer open on the previous window.
+  The take that showed it has not been reproduced, and the fix has not been seen
+  to prevent it in the field.

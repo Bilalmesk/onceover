@@ -136,15 +136,7 @@ func buildTake(dir string, o buildOptions) (int, error) {
 	if off != 0 {
 		fmt.Printf("clock: the events are stamped %.1fs after the picture shows them; every step's moment moved back by that much\n", float64(off)/1000)
 	}
-	from := firstTaskMs(p) - float64(stepOpt.Open) - float64(off)
-	// The timeline starts where the clip does. Cutting the clip but not the
-	// timeline would leave the two disagreeing about which second is which.
-	if float64(front) > from {
-		from = float64(front)
-	}
-	if from < 0 {
-		from = 0
-	}
+	from := trimStart(firstTaskMs(p), float64(stepOpt.Open), float64(off), float64(front))
 	tl := timeline.Build(p.Activity(), p.DurationMs(), timeline.Options{From: from})
 	if !o.Quiet && from > 0 {
 		fmt.Printf("clip: begins at %.1fs, the whole window before the first click\n", from/1000)
@@ -346,6 +338,31 @@ func clipSize(vw, vh int) (int, int) {
 // action stamped at the moment of the click is looked for at the frame the
 // click is actually on. internal/clock measures the offset as event time minus
 // video time, so the frame showing an event stamped t is the one at t-off.
+// trimStart is where the clip begins, in the picture's own clock.
+//
+// Three of these numbers are event times - the first action and the moment the
+// take's window came to the front - and one is the offset that converts an
+// event time into a source time. Comparing the window's event time against a
+// trim in source milliseconds is what let a clip open on the previous window:
+// the floor was 1.2 s in the events' clock, the picture at 1.2 s was still the
+// console, and the comparison thought it had been generous. Every event time
+// becomes a source time before anything is compared.
+//
+// The timeline starts where the clip does. Cutting the clip but not the
+// timeline would leave the two disagreeing about which second is which.
+func trimStart(firstTask, open, off, front float64) float64 {
+	from := firstTask - open - off
+	if front > 0 {
+		if floor := front - off; floor > from {
+			from = floor
+		}
+	}
+	if from < 0 {
+		from = 0
+	}
+	return from
+}
+
 func shiftActions(acts []stepcut.Action, off int64) []stepcut.Action {
 	if off == 0 {
 		return acts
