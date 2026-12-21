@@ -157,18 +157,21 @@ func targetWindow(evs []model.Event) ([4]int, string, bool) {
 		old = false
 		// The window the click went to, or the window that owns it: a click on a
 		// menu item lands in the menu, and a menu is gone the moment it closes.
-		for _, cand := range []uintptr{uintptr(e.Win), uintptr(e.WinOwner)} {
-			if cand == 0 || window.IsOurWindow(cand) {
+		for _, cand := range []struct {
+			h    uintptr
+			rect []int
+		}{{uintptr(e.Win), e.WinRect}, {uintptr(e.WinOwner), e.WinOwnerRect}} {
+			if cand.h == 0 || window.IsOurWindow(cand.h) {
 				continue
 			}
-			plain, ok := window.RectOf(cand)
+			plain, ok := window.RectOf(cand.h)
 			if !ok {
 				continue
 			}
 			// Handles are reused: a window that still resolves may not be the
 			// one that was clicked, and cutting to a stranger's frame is worse
 			// than cutting to nothing.
-			if pid := window.PidOf(cand); e.WinPid != 0 && pid != 0 && pid != e.WinPid {
+			if pid := window.PidOf(cand.h); e.WinPid != 0 && pid != 0 && pid != e.WinPid {
 				fmt.Printf("crop: the handle clicked at %d,%d belongs to another program now, so the take stays the whole screen\n", e.X, e.Y)
 				return [4]int{}, "", false
 			}
@@ -176,21 +179,24 @@ func targetWindow(evs []model.Event) ([4]int, string, bool) {
 			// is a move at any distance. A point-in-rectangle test misses a window
 			// dragged thirty pixels and fires on a dropdown that hangs below its
 			// combobox, where nothing moved at all.
-			if len(e.WinRect) == 4 && (plain[0] != e.WinRect[0] || plain[1] != e.WinRect[1] ||
-				plain[2] != e.WinRect[2] || plain[3] != e.WinRect[3]) {
+			// Each candidate against its own rectangle: a menu and its owner never
+			// have the same rectangle, so comparing the owner with the menu's
+			// would call every menu click a move.
+			if len(cand.rect) == 4 && (plain[0] != cand.rect[0] || plain[1] != cand.rect[1] ||
+				plain[2] != cand.rect[2] || plain[3] != cand.rect[3]) {
 				fmt.Printf("crop: the window %q was at %d,%d %dx%d when it was clicked and is at %d,%d %dx%d now, so the take stays the whole screen\n",
-					e.WinTitle, e.WinRect[0], e.WinRect[1], e.WinRect[2], e.WinRect[3],
+					e.WinTitle, cand.rect[0], cand.rect[1], cand.rect[2], cand.rect[3],
 					plain[0], plain[1], plain[2], plain[3])
 				return [4]int{}, "", false
 			}
 			x, y, w, hh := plain[0], plain[1], plain[2], plain[3]
-			if fr, ok := window.FrameRect(cand); ok {
+			if fr, ok := window.FrameRect(cand.h); ok {
 				x, y, w, hh = fr[0], fr[1], fr[2], fr[3]
 			}
 			fmt.Println(logline.Drawn([4]int{x, y, w, hh}, plain))
 			title := e.WinTitle
-			if cand != uintptr(e.Win) {
-				title = window.TitleOf(cand)
+			if cand.h != uintptr(e.Win) {
+				title = window.TitleOf(cand.h)
 			}
 			return [4]int{x, y, w, hh}, title, true
 		}

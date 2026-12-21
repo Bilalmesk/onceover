@@ -79,9 +79,14 @@ type Event struct {
 	// thirty pixels, because the point is still inside it, and it fires on a
 	// click that never was inside - a dropdown hanging below a combobox, a menu
 	// near the edge of a small window - where nothing moved at all.
-	WinRect []int  `json:"win_rect,omitempty"`
-	Name    string `json:"name,omitempty"`
-	Rect    []int  `json:"rect,omitempty"`
+	WinRect []int `json:"win_rect,omitempty"`
+	// WinOwnerRect is the owner's rectangle at the same moment. Each candidate is
+	// compared against its own: a menu's rectangle and its owner's are never
+	// equal, so comparing the owner against the menu's would call every menu
+	// click a move and take the whole desktop for a perfectly good take.
+	WinOwnerRect []int  `json:"win_owner_rect,omitempty"`
+	Name         string `json:"name,omitempty"`
+	Rect         []int  `json:"rect,omitempty"`
 	// ID is the event's own identity inside one take. It is written to
 	// events.jsonl, so rebuilding that take reads the same IDs back and an edit
 	// keyed by ID still finds its event; a new recording of the same task is a
