@@ -30,19 +30,34 @@ func typingTake(t *testing.T, glyphAt string) string {
 	return out
 }
 
-// A glyph at 2.0s and an event that says the typing began at 2.4s: the event
-// clock runs 400 ms ahead of the video, and that is the number to report.
+// A glyph at 2.0s and an event that says the typing began at 2.15s: the event
+// clock runs 150 ms ahead of the video, and that is the number to report.
 func TestFromTypingMeasuresTheGlyphsMoment(t *testing.T) {
+	src := typingTake(t, "2.0")
+	got, found, err := FromTyping(src, 2150, 24, []int{0, 0, 320, 120})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !found {
+		t.Fatal("found nothing, want about 150 ms")
+	}
+	if got < 80 || got > 230 {
+		t.Fatalf("measured %d ms, want about 150 (a glyph at 2.0s, an event at 2.15s)", got)
+	}
+}
+
+// A first change hundreds of milliseconds after the keystroke is not a glyph:
+// the capture did not update while the person typed. Measuring there put every
+// step half a second late on run 50795408359, so it is refused rather than
+// reported as a clock offset.
+func TestFromTypingRefusesAChangeThatIsNotAGlyph(t *testing.T) {
 	src := typingTake(t, "2.0")
 	got, found, err := FromTyping(src, 2400, 24, []int{0, 0, 320, 120})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !found {
-		t.Fatal("found nothing, want about 400 ms")
-	}
-	if got < 300 || got > 500 {
-		t.Fatalf("measured %d ms, want about 400 (a glyph at 2.0s, an event at 2.4s)", got)
+	if found {
+		t.Fatalf("measured %d ms from a change 400 ms after the keystroke, want nothing", got)
 	}
 }
 

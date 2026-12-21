@@ -183,6 +183,11 @@ func buildTake(dir string, o buildOptions) (int, error) {
 		if found {
 			off = measured
 			offWhy = "measured at the first glyph of typing"
+		} else {
+			// Named, because a zero that stands for "the video did not show the
+			// typing" and a zero that stands for "this take has no typing" are
+			// different facts, and the check treats them differently.
+			offWhy = "no glyph within a frame of the keystroke: this video did not show the typing"
 		}
 	}
 	// Printed whether the build is quiet or not, and printed when it is zero:

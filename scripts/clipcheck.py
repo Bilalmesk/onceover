@@ -341,6 +341,21 @@ def offset_verdict(results, build_off, stamped, limit):
     if not results:
         return False, "no step could be measured, so nothing checks the offset"
     typing = [r for r in results if r["kind"] == "type" and stamped is not False]
+    clicks0 = [r for r in results if r["kind"] == "click"]
+    # Typing measures the offset only when the video showed the typing. A glyph
+    # is in the frame after its keystroke, so a first change hundreds of
+    # milliseconds later is a repaint of a picture that did not update - and
+    # run 50795408359 has one, flat from 2.08s to 3.0s across eleven typed
+    # characters. There the typing is the outlier and the clicks are the
+    # evidence, so the line says which rather than blaming the offset.
+    if typing and clicks0:
+        tg = typing[0]["gap"]
+        cg = sorted(c["gap"] for c in clicks0)
+        if abs(tg) > 250 and abs(cg[0]) <= limit:
+            return True, (
+                "the clicks land %+.0f ms from their steps, but typing's first change is %+.0f ms after its "
+                "keystroke, which is longer than a glyph's latency: this video did not show the typing, and "
+                "the offset is not the suspect" % (cg[0], tg))
     if typing:
         r = typing[0]
         gap = r["gap"]

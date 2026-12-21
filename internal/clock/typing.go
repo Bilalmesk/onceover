@@ -91,8 +91,13 @@ func FromTyping(source string, startMs int64, fps int, box []int) (int64, bool, 
 	}
 	videoMs := from + int64(best)*1000/int64(fps)
 	off := startMs - videoMs
-	// An offset outside this is not a clock offset, it is something else moving.
-	if off < -2500 || off > 2500 {
+	// A glyph is in the frame after its keystroke. A first change hundreds of
+	// milliseconds later is not that glyph: the capture did not update while the
+	// person typed, and the change found is a repaint. Run 50795408359 has one -
+	// its whole picture is flat from 2.08s to 3.0s while the take says eleven
+	// characters were typed in it - and measuring there said the video lagged
+	// 458 ms, which placed every step half a second late.
+	if off < -250 || off > 250 {
 		return 0, false, nil
 	}
 	return off, true, nil
