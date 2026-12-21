@@ -217,6 +217,16 @@ func buildTake(dir string, o buildOptions) (int, error) {
 		// to waste a quarter of the frame. A big window still gets 1080p.
 		ro.W, ro.H = clipSize(p.Take.Width, p.Take.Height)
 		ro.Shots, ro.StepTotal = shots, len(steps)
+		// Stretches where another window was in front, converted into the
+		// picture's clock the same way every other event time is.
+		// Only when the take knows which window it is about: with no name there
+		// is nothing to compare against, and masking on a guess would cover the
+		// task itself.
+		if window != "" {
+			for _, sp := range awaySpans(p.Events, window, int64(p.Take.Start)+int64(p.Take.DurationM)) {
+				ro.Away = append(ro.Away, [2]int64{sp[0] - off, sp[1] - off})
+			}
+		}
 		cx, cy, cw, ch := render.CardGeometry(p.Take.Width, p.Take.Height, ro.W, ro.H, 30)
 		// Printed whether the build is quiet or not. The run reads this line to
 		// check the clip against the take, and a fact a check depends on cannot
@@ -229,6 +239,16 @@ func buildTake(dir string, o buildOptions) (int, error) {
 		}
 		if !o.Quiet {
 			fmt.Printf("clip: %d frames, %.1fs\n", st.Frames, st.Seconds)
+		}
+		// A person is told what was covered rather than left to wonder why the
+		// window went blank: how many frames, and for how long.
+		if st.Masked > 0 {
+			per := 0.0
+			if st.Frames > 0 {
+				per = st.Seconds / float64(st.Frames)
+			}
+			fmt.Printf("masked: %d frames (%.1fs) where another window was in front\n",
+				st.Masked, float64(st.Masked)*per)
 		}
 		// A short loop of one step, for the place a video will not play: the top
 		// of a README, a ticket, a chat. Cut from the finished clip so the

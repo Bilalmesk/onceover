@@ -54,6 +54,12 @@ type Options struct {
 	// whole window between them. It replaces the camera, because a step is what
 	// a person follows and a camera that reframes constantly is tiring.
 	Shots []stepcut.Shot
+	// Away is every stretch, in source milliseconds, where the take's own
+	// window was not the one in front. Those frames are covered rather than
+	// cut: cutting would invalidate the clock the steps and the captions are
+	// placed on, and a clip that jumps reads as a mistake. The person is told
+	// how many frames were covered.
+	Away [][2]int64
 	// StepTotal is how many steps the run has, for the caption's counter.
 	StepTotal int
 }
@@ -92,6 +98,9 @@ type Stats struct {
 	Seconds   float64
 	CutMs     float64
 	SourceSec float64
+	// Masked is how many frames were covered because another window was in
+	// front at that moment.
+	Masked int
 }
 
 type palette struct {
@@ -331,10 +340,25 @@ func Clip(p *project.Project, cam *camera.Cam, tl *timeline.Map, spans []redact.
 		}
 
 		copy(canvas.Pix, base.Pix)
-		blendMasked(canvas, card.Min, scaled, mask)
+		away := false
+		for _, sp := range opt.Away {
+			if tSrc >= float64(sp[0]) && tSrc < float64(sp[1]) {
+				away = true
+				break
+			}
+		}
+		if away {
+			// Not the take's window, so not the take's picture. A flat surface
+			// in the card's place, with the step's caption still on it, says
+			// that something was covered without showing it.
+			coverMasked(canvas, card.Min, cardW, cardH, mask, color.RGBA{28, 33, 45, 255})
+			st.Masked++
+		} else {
+			blendMasked(canvas, card.Min, scaled, mask)
+		}
 
 		// Pointer.
-		if px, py, vis := track.At(tSrc); vis {
+		if px, py, vis := track.At(tSrc); vis && !away {
 			cx := (px - rect.X) / rect.W * float64(cardW)
 			cy := (py - rect.Y) / rect.H * float64(cardH)
 			press := 1.0
@@ -525,6 +549,32 @@ func roundMask(w, h, radius int) []uint8 {
 		}
 	}
 	return m
+}
+
+// coverMasked fills the card's rounded shape with one colour, so a frame that
+// is not the take's window reads as covered rather than as a broken picture.
+func coverMasked(dst *image.RGBA, at image.Point, w, h int, mask []uint8, c color.RGBA) {
+	for y := 0; y < h; y++ {
+		di := (at.Y+y)*dst.Stride + at.X*4
+		for x := 0; x < w; x++ {
+			a := int(mask[y*w+x])
+			if a == 0 {
+				continue
+			}
+			if a == 255 {
+				dst.Pix[di] = c.R
+				dst.Pix[di+1] = c.G
+				dst.Pix[di+2] = c.B
+				dst.Pix[di+3] = 255
+			} else {
+				ia := 255 - a
+				dst.Pix[di] = uint8((int(c.R)*a + int(dst.Pix[di])*ia) / 255)
+				dst.Pix[di+1] = uint8((int(c.G)*a + int(dst.Pix[di+1])*ia) / 255)
+				dst.Pix[di+2] = uint8((int(c.B)*a + int(dst.Pix[di+2])*ia) / 255)
+			}
+			di += 4
+		}
+	}
 }
 
 func blendMasked(dst *image.RGBA, at image.Point, src *image.RGBA, mask []uint8) {
