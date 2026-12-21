@@ -33,3 +33,19 @@ Three times in one day, and each time the statistic was fine:
 
 The next statistic will have the same trap. Before tuning a threshold, check
 that the pixels being counted are the pixels the action changes.
+
+## A still frame and a misplaced change are different bugs
+
+The capture and the check make two separate claims, and they fail separately.
+A frame that does not change is a capture defect: the screen surface stopped
+answering while the application was still working, no threshold can recover
+the typing, and the only honest answers are a second source (PrintWindow with
+PW_RENDERFULLCONTENT asks the application to draw itself, which works where a
+screen BitBlt does not) or failing the take at record time. A change counted
+for the wrong step is a check defect: the pixels were right, the box or the
+window was not, and no capture can fix it.
+
+Today both were live at once and the numbers looked like one problem. When a
+take reads wrong, say which of the two it is before changing anything: the
+take's own `stalls_ms` and the source video answer the first question, and the
+step's box and search window answer the second.
