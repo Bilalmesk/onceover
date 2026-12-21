@@ -57,10 +57,15 @@ func readFrames(source string, fromMs int64, spanMs, fps, width int) ([]byte, in
 	if height%2 != 0 {
 		height++
 	}
+	// -ss after -i: an input seek lands on the keyframe before the moment, and
+	// the first frame it hands back can be one already past the change this is
+	// looking for. That is not a small error: Drawn asked at 1725 ms of a take
+	// whose window appears at 1750 returned "nothing changed", so the clip kept
+	// a start that showed the console for its first frame.
 	args := []string{"-v", "error",
+		"-i", source,
 		"-ss", fmt.Sprintf("%.3f", float64(fromMs)/1000),
 		"-t", fmt.Sprintf("%d", spanMs),
-		"-i", source,
 		"-vf", fmt.Sprintf("fps=%d,scale=%d:%d,format=gray", fps, width, height),
 		"-f", "rawvideo", "-"}
 	cmd := exec.Command("ffmpeg", args...)
@@ -98,7 +103,14 @@ func Drawn(source string, fromMs int64) (int64, error) {
 		width = 160
 		reach = 2500 // ms to watch from where the clip would otherwise start
 	)
-	out, frameSize, err := readFrames(source, fromMs, reach/1000+1, fps, width)
+	// Decoded from the start, not sought to: a seek is the one thing here that
+	// can be wrong by a frame without saying so. Asked at 1725 ms of a take
+	// whose window appears at 1750, a sought read handed back a frame already
+	// past the change and answered "nothing changed" - so the clip kept a start
+	// that showed the console for its first frame, and the check downstream
+	// caught it instead of this. A take is seconds long; reading all of it costs
+	// nothing and cannot land on the wrong frame.
+	out, frameSize, err := allFrames(source, fps, width)
 	if err != nil {
 		return 0, err
 	}
@@ -106,8 +118,25 @@ func Drawn(source string, fromMs int64) (int64, error) {
 	if frames < 2 {
 		return 0, nil
 	}
-	first := out[:frameSize]
-	for i := 1; i < frames; i++ {
+	start := int(fromMs * int64(fps) / 1000)
+	if start < 0 {
+		start = 0
+	}
+	// Past the end is not "nothing changed": it is a build whose start is not in
+	// the capture at all, and carrying on would cut a clip from a video that
+	// does not contain it. That is a defect in the build and it stops.
+	if start >= frames {
+		return 0, fmt.Errorf("the source has no frames at %d ms: it is %d frames, %.2fs", fromMs, frames, float64(frames)/float64(fps))
+	}
+	if start >= frames-1 {
+		return 0, nil
+	}
+	end := start + reach*fps/1000
+	if end > frames {
+		end = frames
+	}
+	first := out[start*frameSize : (start+1)*frameSize]
+	for i := start + 1; i < end; i++ {
 		cur := out[i*frameSize : (i+1)*frameSize]
 		var sum float64
 		for j := range first {
@@ -118,13 +147,43 @@ func Drawn(source string, fromMs int64) (int64, error) {
 			sum += float64(d)
 		}
 		if sum/float64(len(first)) >= minDiff {
-			// Half a frame in, so the answer is inside the frame that shows the
-			// window rather than on its first edge: a seek to the edge lands on
-			// the frame before it, which is the black one this exists to skip.
-			return fromMs + int64((float64(i)+0.5)/float64(fps)*1000), nil
+			// The frame's own timestamp, so the answer does not depend on where
+			// a seek landed.
+			return int64(float64(i) / float64(fps) * 1000), nil
 		}
 	}
 	return 0, nil
+}
+
+// allFrames reads the whole source as grey frames this wide, from the start.
+func allFrames(source string, fps, width int) ([]byte, int, error) {
+	srcW, srcH, err := probe(source)
+	if err != nil {
+		return nil, 0, err
+	}
+	height := int(math.Round(float64(srcH) / float64(srcW) * float64(width)))
+	if height%2 != 0 {
+		height++
+	}
+	args := []string{"-v", "error",
+		"-i", source,
+		"-vf", fmt.Sprintf("fps=%d,scale=%d:%d,format=gray", fps, width, height),
+		"-f", "rawvideo", "-"}
+	cmd := exec.Command("ffmpeg", args...)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, 0, fmt.Errorf("reading the source: %w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	if len(out) == 0 {
+		return nil, 0, fmt.Errorf("the source has no frames")
+	}
+	frameSize := width * height
+	if frameSize == 0 || len(out)%frameSize != 0 {
+		return nil, 0, fmt.Errorf("the source's frames are not %dx%d grey (%d bytes)", width, height, len(out))
+	}
+	return out, frameSize, nil
 }
 
 // Measure returns how many milliseconds the event clock runs ahead of the video

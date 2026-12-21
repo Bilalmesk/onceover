@@ -131,3 +131,28 @@ func TestDrawnSaysWhenThereIsNoSource(t *testing.T) {
 		t.Fatal("a missing source was read cleanly")
 	}
 }
+
+// A change 25 ms after the moment asked about must still be found. The read
+// this replaced sought into the video, and a seek lands on the keyframe before
+// the moment: asked at 1725 ms of a take whose window appears at 1750 it
+// answered "nothing changed", so the clip kept a start that showed the console
+// for one frame and the check downstream caught what this should have.
+func TestDrawnFindsAChangeJustAfterTheMomentAsked(t *testing.T) {
+	src := offsetTake(t, 1.75, "320x180")
+	got, err := Drawn(src, 1725)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got < 1700 || got > 1820 {
+		t.Fatalf("drawn at %d ms, want about 1750 (the picture changes at 1.75s and was asked about at 1.725s)", got)
+	}
+}
+
+// A start that is past the end of the capture is not "nothing changed": the
+// build must stop rather than cut a clip from a video that does not contain it.
+func TestDrawnFailsWhenTheMomentIsPastTheEnd(t *testing.T) {
+	src := offsetTake(t, 1.2, "320x180")
+	if _, err := Drawn(src, 9000); err == nil {
+		t.Fatal("no error for a moment past the end of a 6 s video")
+	}
+}

@@ -208,6 +208,27 @@ func buildTake(dir string, o buildOptions) (int, error) {
 			from = float64(drawn)
 		}
 	}
+	// The start must not be the frame before the window it is about. Drawn
+	// above answers "when did the picture change after the start"; if that is
+	// within two frames of the start, the frame being shown is the last of
+	// something else and the clip would open on it. On run 50792553578 the clip
+	// opened on the runner's console for exactly one frame this way, and the
+	// check downstream caught it while the build said nothing.
+	if p.Source() != "" && from > 0 {
+		fps := p.Take.FPS
+		if fps <= 0 {
+			fps = 24
+		}
+		d, derr := clock.Drawn(p.Source(), int64(from)-1)
+		if derr != nil {
+			return 0, fmt.Errorf("clock: %w", derr)
+		}
+		if d > 0 && float64(d)-from < 2*1000/float64(fps) {
+			fmt.Printf("clip: the picture at %.1fs is replaced at %.1fs, so the clip begins there\n",
+				from/1000, float64(d)/1000)
+			from = float64(d)
+		}
+	}
 	tl := timeline.Build(p.Activity(), p.DurationMs(), timeline.Options{From: from})
 	if !o.Quiet && from > 0 {
 		fmt.Printf("clip: begins at %.1fs, the whole window before the first click\n", from/1000)
