@@ -318,6 +318,24 @@ def onset_typing(adjacent, lasting, ms, fps, span_ms=900, lo_ms=None, hi_ms=None
     return None
 
 
+def owner(steps, at):
+    """Which step's moment a change at `at` is nearest, and so belongs to.
+
+    Stretches partition time, but changes belong to actions: a repaint after a
+    typing run finishes lands in the next step's stretch, and measuring it there
+    reports a step in the wrong place when the step is where it should be.
+    """
+    best, bestd = None, None
+    for st in steps:
+        t = st.get("t")
+        if t is None:
+            continue
+        d = abs(at - t)
+        if bestd is None or d < bestd:
+            best, bestd = st.get("n", 0), d
+    return best
+
+
 def offset_verdict(results, build_off, stamped, limit):
     """Which offset the picture shows, and whether it is the one the build used.
 
@@ -889,18 +907,46 @@ def main(argv):
                         box = source_box(click, (sinfo["width"], sinfo["height"]), st.get("control"), pad=0)
                     adjacent = frame_changed(a.source, box)
                     lo_ms, hi_ms = own_stretch(steps, si)
+                    # A click's consequence cannot arrive before the click, so a
+                    # click is searched from an allowance before its moment, not
+                    # from the midpoint to the step before it. That midpoint let
+                    # a step see the tail of the step before: on run 50799771286
+                    # step 2's stretch reached back to 2950 and it took the
+                    # repaint at 3042 - 172 ms after step 1's typing run ended -
+                    # and reported -658 while its own menu was opening at 3583.
+                    # This is a narrower search, on the one side where a
+                    # consequence is impossible.
+                    if st.get("kind") == "click":
+                        floor_ms = st.get("t", 0) - limit
+                        if lo_ms is None or floor_ms > lo_ms:
+                            lo_ms = floor_ms
                     # A click is looked for as far ahead as a late consequence
                     # is still explicable; the lateness itself is judged below,
                     # not by whether the search could reach it.
                     span = 600
                     if st.get("kind") == "click":
                         span = TOO_LATE_MS + 200
-                        got = onset(adjacent, st.get("t", 0), sfps, span_ms=span, lo_ms=lo_ms,
-                                    hi_ms=hi_ms, floor_min=80)
-                    else:
-                        lasting = frame_changed(a.source, box, lag=TYPE_LAG + 1)
-                        got = onset_typing(adjacent, lasting, st.get("t", 0), sfps, span_ms=span,
-                                           lo_ms=lo_ms, hi_ms=hi_ms)
+                    # Every change has an owner: the step whose moment it is
+                    # nearest. A change nearer another step's moment is not
+                    # available to this one, so a step is never measured against
+                    # its neighbour's action - and when the only change in reach
+                    # belongs to another step, this step is unmeasured and says
+                    # so rather than reporting a number that is about something
+                    # else.
+                    got = None
+                    for _ in range(6):
+                        if st.get("kind") == "click":
+                            got = onset(adjacent, st.get("t", 0), sfps, span_ms=span, lo_ms=lo_ms,
+                                        hi_ms=hi_ms, floor_min=80)
+                        else:
+                            lasting = frame_changed(a.source, box, lag=TYPE_LAG + 1)
+                            got = onset_typing(adjacent, lasting, st.get("t", 0), sfps, span_ms=span,
+                                               lo_ms=lo_ms, hi_ms=hi_ms)
+                        if got is None or owner(steps, got[0]) == n:
+                            break
+                        # This change belongs to another step: look past it.
+                        lo_ms = got[0] + 1000.0 / (sfps or 25)
+                        got = None
                     if got is None:
                         # A step that could not be measured is not a pass, and
                         # the two lines that judge it say the same thing. The
