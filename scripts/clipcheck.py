@@ -39,6 +39,13 @@ import tempfile
 
 MARGIN = 30  # the build's pad: render.CardGeometry's default
 
+# How late a click's consequence may arrive before it is reported as late
+# rather than as a step in the wrong place, and where "the app took its time"
+# stops explaining it. Measured on two Windows takes: the Find dialog opened
+# 600 and 626 ms after its click, a menu 14 and 15 ms.
+LATE_MS = 250
+TOO_LATE_MS = 1000
+
 # The three lines the build prints. scripts/../internal/logline owns the format
 # and a Go test checks these same patterns against it, so a change on either
 # side fails a test rather than a run.
@@ -238,7 +245,10 @@ def own_stretch(steps, i, margin_ms=60):
     window is bounded by the midpoints to the neighbouring steps' moments.
     """
     st = steps[i]
-    lo, hi = -1.0, -1.0
+    # None, not a sentinel: a sentinel of -1 read as a bound and collapsed the
+    # window for the last step to nothing, so the last step of every take was
+    # reported as "no change big enough" and never measured at all.
+    lo, hi = None, None
     if i > 0 and steps[i - 1].get("t") is not None:
         lo = (steps[i - 1]["t"] + st["t"]) / 2.0 + margin_ms
     if i + 1 < len(steps) and steps[i + 1].get("t") is not None:
@@ -563,30 +573,87 @@ def main(argv):
                 limit = 2 * 1000.0 / (sfps or 25)
                 measured = 0
                 seen = []
+                skipped = []
+                late = []
                 for si, st in enumerate(steps):
                     n = st.get("n", 0)
                     if n not in placed:
                         say("step %d was placed by the build" % n, False, "the build printed no line for it")
                         continue
                     click = st.get("click") or [0, 0]
-                    box = source_box(click, (sinfo["width"], sinfo["height"]), st.get("control"))
+                    # A click's consequence is usually not inside the control
+                    # that was clicked: a menu item 34x19 opens its menu below
+                    # itself, a button opens a dialog elsewhere. So a click is
+                    # measured over the whole window, and what keeps it honest
+                    # is the step's own stretch rather than a small box. Typing
+                    # lands where the field is, so a type step keeps its box.
+                    if st.get("kind") == "click":
+                        box = (sinfo["width"], sinfo["height"], 0, 0)
+                    else:
+                        box = source_box(click, (sinfo["width"], sinfo["height"]), st.get("control"))
                     changed = frame_changed(a.source, box)
                     lo_ms, hi_ms = own_stretch(steps, si)
                     # Counts, so the floor is in pixels rather than grey levels:
                     # a few hundred pixels is a line of text arriving.
-                    got = onset(changed, st.get("t", 0), sfps, span_ms=600, lo_ms=lo_ms, hi_ms=hi_ms,
+                    # A click is looked for as far ahead as a late consequence
+                    # is still explicable; the lateness itself is judged below,
+                    # not by whether the search could reach it.
+                    span = 600
+                    if st.get("kind") == "click":
+                        span = TOO_LATE_MS + 200
+                    got = onset(changed, st.get("t", 0), sfps, span_ms=span, lo_ms=lo_ms, hi_ms=hi_ms,
                                 floor_min=80)
                     if got is None:
+                        # A step that could not be measured is not a pass. Say
+                        # which one and why, and let the aggregate below decide
+                        # whether that is acceptable - a run that quietly drops
+                        # steps and stays green is measuring less and calling it
+                        # success.
+                        reason = "no change big enough in its own stretch"
+                        if st.get("kind") == "type":
+                            reason = ("a type step's moment is stamped at the end of its typing run, "
+                                      "so the picture changes before the moment it claims")
+                        skipped.append((n, reason))
+                        say("step %d could not be measured" % n, False, reason)
                         continue
                     measured += 1
                     at, off = got
                     seen.append((n, box, at))
+                    gap = at - placed[n]
+                    # A click whose consequence is a cold dialog arrives after
+                    # the click, by design: the product takes a click's picture
+                    # before the click, so the step is not misplaced when the
+                    # dialog opens later. It is reported as late with its number
+                    # and counted separately, and it only fails past a second,
+                    # where "the app took its time" stops explaining it.
+                    # Measured on two Windows takes: 600 and 626 ms for the
+                    # Find dialog, 14 and 15 ms for a menu that opens at once.
+                    if st.get("kind") == "click" and gap > LATE_MS:
+                        late.append((n, round(gap)))
+                        say("step %d's consequence arrives late" % n, gap <= TOO_LATE_MS,
+                            "the build put it at source %.0f ms, the picture changes %.0f ms later "
+                            "(late beyond %.0f ms is expected for a dialog; beyond %.0f ms is not)"
+                            % (placed[n], gap, LATE_MS, TOO_LATE_MS))
+                        continue
                     say("step %d's moment sits on the action" % n,
-                        abs(at - placed[n]) <= limit,
+                        abs(gap) <= limit,
                         "the build put it at source %.0f ms, the picture changes at %.0f ms, off %+.0f ms (limit %.0f)"
-                        % (placed[n], at, at - placed[n], limit))
-                say("at least one step's action changed the picture", measured > 0,
-                    "%d of %d steps measured" % (measured, len(steps)))
+                        % (placed[n], at, gap, limit))
+                # Every step measured, or a printed reason for each one that was
+                # not. A skipped step is never silently a pass.
+                known = [n for n, why in skipped if "stamped at the end" in why]
+                unknown = [(n, why) for n, why in skipped if "stamped at the end" not in why]
+                # A run that passes with two late-consequence steps has to read
+                # differently from one that passes with none, and the lateness
+                # stays visible as a number rather than becoming a tolerance
+                # nobody can see.
+                say("every step was measured, or its reason is on this run",
+                    measured + len(skipped) == len(steps) and not unknown,
+                    "%d of %d measured, %d late-consequence%s, %d skipped for the type-stamp reason, %d unexplained%s"
+                    % (measured, len(steps), len(late),
+                       "" if not late else " (" + ", ".join("step %d +%d ms" % (n, ms) for n, ms in late) + ")",
+                       len(known), len(unknown),
+                       "" if not unknown else ": " + ", ".join("step %d" % n for n, _ in unknown)))
                 # Two boxes that do not overlap cannot see the same local change.
                 # If they report the same frame, the crop is not being applied
                 # or the difference is being taken over the whole frame, and
