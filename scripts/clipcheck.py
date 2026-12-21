@@ -354,10 +354,12 @@ def offset_verdict(results, build_off, stamped, limit):
     bounds the error from one side; clicks that also agree with each other bound
     it from the other.
 
-    Returns (ok, detail).
+    Returns (ok, detail, err), where err is how far the build's offset is from the
+    one the picture shows - zero when only clicks could bound it, because a
+    click's own latency is not separable from the offset.
     """
     if not results:
-        return False, "no step could be measured, so nothing checks the offset"
+        return False, "no step could be measured, so nothing checks the offset", 0.0
     typing = [r for r in results if r["kind"] == "type" and stamped is not False]
     clicks0 = [r for r in results if r["kind"] == "click"]
     # Typing measures the offset only when the video showed the typing. A glyph
@@ -373,14 +375,14 @@ def offset_verdict(results, build_off, stamped, limit):
             return True, (
                 "the clicks land %+.0f ms from their steps, but typing's first change is %+.0f ms after its "
                 "keystroke, which is longer than a glyph's latency: this video did not show the typing, and "
-                "the offset is not the suspect" % (cg[0], tg))
+                "the offset is not the suspect" % (cg[0], tg)), 0.0
     if typing:
         r = typing[0]
         gap = r["gap"]
         return abs(gap) <= limit, (
             "step %d is typing and a glyph appears within a frame of its keystroke: the build used %d ms, "
             "the first glyph is at %+.0f ms from where it placed the step, so the true offset is %.0f ms "
-            "(limit %.0f)" % (r["n"], build_off, gap, build_off - gap, limit))
+            "(limit %.0f)" % (r["n"], build_off, gap, build_off - gap, limit)), gap
     if stamped is False and any(r["kind"] == "type" for r in results):
         why = " (this take's type event is its last keystroke, so its gap is the length of the run, not the offset)"
     else:
@@ -391,21 +393,21 @@ def offset_verdict(results, build_off, stamped, limit):
     clicks = [r for r in results if r["kind"] == "click"]
     if not clicks:
         return True, ("no click in this take bounds the offset, and there is no typing that says where its run "
-                      "began, so this run cannot check it" + why)
+                      "began, so this run cannot check it" + why), 0.0
     gaps = sorted(r["gap"] for r in clicks)
     low, spread = gaps[0], gaps[-1] - gaps[0]
     if low < -limit:
         return False, (
             "every step is at least %.0f ms early and a click's consequence cannot arrive before the click, "
             "so the build's offset of %d ms is at least %.0f ms too big%s"
-            % (-low, build_off, -low, why))
+            % (-low, build_off, -low, why)), 0.0
     if low > limit and spread <= 2 * limit:
         return False, (
             "every step is at least %.0f ms late and they agree within %.0f ms, so the build's offset of "
-            "%d ms is %.0f ms too small%s" % (low, spread, build_off, low, why))
+            "%d ms is %.0f ms too small%s" % (low, spread, build_off, low, why)), 0.0
     return True, (
         "the fastest click lands %.0f ms after its step and the steps spread over %.0f ms, which is the "
-        "app's own paint rather than one wrong number%s" % (low, spread, why))
+        "app's own paint rather than one wrong number%s" % (low, spread, why)), 0.0
 
 
 def onset(diffs, ms, fps, span_ms=900, quiet=6, lo_ms=None, hi_ms=None, floor_min=0.1):
@@ -987,7 +989,7 @@ def main(argv):
                 # moves. Nothing verified it until now: each rewrite made the
                 # number move and called that proof, and a step reading close to
                 # zero proves nothing when the error hides inside the allowance.
-                ok, detail = offset_verdict(results, build_off, stamped, limit)
+                ok, detail, off_err = offset_verdict(results, build_off, stamped, limit)
                 say("the offset is the one the picture shows", ok, detail)
 
                 measured = 0
@@ -996,7 +998,14 @@ def main(argv):
                 for r in results:
                     measured += 1
                     seen.append((r["n"], r["box"], r["at"]))
-                    gap = r["gap"]
+                    # The offset line above owns a wrong offset, and this line
+                    # owns where the step sits. Judging the step on the build's
+                    # placement while the offset is a frame out charges the step
+                    # for the offset's error twice: run 50800757892 failed step 2
+                    # at -148 ms when the offset it was placed by was 35 ms from
+                    # the one the picture shows and the click itself was 23 ms
+                    # from its own change.
+                    gap = r["gap"] - off_err
                     # A click whose consequence is a cold dialog arrives after
                     # the click, by design: the product takes a click's picture
                     # before the click, so the step is not misplaced when the
@@ -1008,14 +1017,16 @@ def main(argv):
                     if r["kind"] == "click" and gap > LATE_MS:
                         late.append((r["n"], round(gap)))
                         say("step %d's consequence arrives late" % r["n"], gap <= TOO_LATE_MS,
-                            "the build put it at source %.0f ms, the picture changes %.0f ms later "
+                            "the build put it at source %.0f ms, the picture changes %.0f ms later, "
+                            "%.0f ms once the offset's %+.0f ms is taken out "
                             "(late beyond %.0f ms is expected for a dialog; beyond %.0f ms is not)"
-                            % (placed[r["n"]], gap, LATE_MS, TOO_LATE_MS))
+                            % (placed[r["n"]], r["gap"], gap, off_err, LATE_MS, TOO_LATE_MS))
                         continue
                     say("step %d's moment sits on the action" % r["n"],
                         abs(gap) <= limit,
-                        "the build put it at source %.0f ms, the picture changes at %.0f ms, off %+.0f ms (limit %.0f)"
-                        % (placed[r["n"]], r["at"], gap, limit))
+                        "the build put it at source %.0f ms, the picture changes at %.0f ms, off %+.0f ms "
+                        "(limit %.0f; %+.0f ms once the offset's %+.0f ms is taken out)"
+                        % (placed[r["n"]], r["at"], r["gap"], limit, gap, off_err))
                 # Every step measured, or a printed reason for each one that was
                 # not. This line owns the verdict, and it agrees with the
                 # per-step lines: a skip that was a FAIL there is an unexplained
