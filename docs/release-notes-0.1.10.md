@@ -32,3 +32,14 @@ frame of the previous window even once the cache was gone.
 The same Windows take, rebuilt: the clip's first frame now reads 255 against the
 take's picture at 231, where before it read 32. The frame-0 and whole-card checks
 that caught the defect on two runs in a row now pass on that take.
+
+## A note for anyone with clips made before this version
+
+Earlier versions measured the video's clock offset from the event that says the
+take's window came to the front, and that event is stamped after the window has
+already been drawn. On two Windows takes it was 76 ms and 277 ms late, so the
+steps in a clip were placed up to a few hundred milliseconds before the action
+they show. The offset is now measured at the first glyph of typing, which is in
+the frame after its keystroke, and the clip check fails the run and names the
+number when the offset and the picture disagree. Clips made with 0.1.9 and
+earlier can be rebuilt from their takes to get the corrected timing.
